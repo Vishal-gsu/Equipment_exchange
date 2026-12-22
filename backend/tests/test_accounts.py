@@ -1,0 +1,216 @@
+import pytest
+from sqlalchemy import select
+
+from app.config import get_settings, validate_production
+from app.db import SessionLocal
+from app.models import AuditLog
+from app.seed import DEMO_PASSWORD
+
+CSRF = {"X-Requested-With": "equip"}
+
+
+def dev(client, email):
+    rows = client.get("/api/dev/actors").json()
+    user_id = next(row["user_id"] for row in rows if row["email"] == email)
+    return {"X-Actor-Id": str(user_id)}
+
+
+def test_demo_login_and_logout(client):
+    signed = client.post(
+        "/api/auth/login",
+        json={"email": "meera@northshore.example", "password": DEMO_PASSWORD},
+    )
+    assert signed.status_code == 200, signed.text
+    body = signed.json()
+    assert body["auth"] == "session"
+    assert body["actor"]["display_name"] == "Meera Shah"
+    assert "IN" in body["actor"]["roles"]
+    me = client.get("/api/me")
+    assert me.json()["auth"] == "session"
+    assert me.json()["actor"]["email"] == "meera@northshore.example"
+    left = client.post("/api/auth/logout", headers=CSRF)
+    assert left.status_code == 200, left.text
+    assert client.get("/api/me").json()["actor"] is None
+
+
+def test_wrong_password_is_generic_and_audited(client):
+    response = client.post(
+        "/api/auth/login",
+        json={"email": "meera@northshore.example", "password": "not-the-password-1"},
+    )
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Email or password is not right."
+    db = SessionLocal()
+    try:
+        row = db.scalar(select(AuditLog).where(AuditLog.action == "auth.login_failed").order_by(AuditLog.id.desc()))
+        assert row is not None
+    finally:
+        db.close()
+
+
+def test_cookie_changes_require_the_site_header(client):
+    signed = client.post(
+        "/api/auth/login",
+        json={"email": "meera@northshore.example", "password": DEMO_PASSWORD},
+    )
+    assert signed.status_code == 200, signed.text
+    blocked = client.post(
+        "/api/people/invites",
+        json={"email": "nobody@northshore.example", "display_name": "Nobody Rao", "phone": ""},
+    )
+    assert blocked.status_code == 403
+    assert blocked.json()["detail"] == "This action was refused."
+
+
+def test_bootstrap_invite_and_disable(client):
+    closed = client.post(
+        "/api/auth/bootstrap",
+        json={
+            "token": "wrong-token",
+            "institute_name": "Harbor Metrology Centre",
+            "display_name": "Anil Bose",
+            "email": "anil@harbor.example",
+            "phone": "9800000091",
+            "password": "Harbor-admin-1",
+        },
+    )
+    assert closed.status_code == 403
+    opened = client.post(
+        "/api/auth/bootstrap",
+        json={
+            "token": "test-bootstrap-token",
+            "institute_name": "Harbor Metrology Centre",
+            "display_name": "Anil Bose",
+            "email": "anil@harbor.example",
+            "phone": "9800000091",
+            "password": "Harbor-admin-1",
+        },
+    )
+    assert opened.status_code == 200, opened.text
+    assert opened.json()["actor"]["roles"] == ["IN"]
+    invited = client.post(
+        "/api/people/invites",
+        headers=CSRF,
+        json={"email": "analyst@harbor.example", "display_name": "Sara Iqbal", "phone": "9800000092"},
+    )
+    assert invited.status_code == 200, invited.text
+    token = invited.json()["join_path"].split("token=", 1)[1]
+    client.post("/api/auth/logout", headers=CSRF)
+    client.cookies.clear()
+    joined = client.post(
+        "/api/auth/accept-invite",
+        json={"token": token, "password": "Harbor-join-1"},
+    )
+    assert joined.status_code == 200, joined.text
+    member_id = joined.json()["actor"]["user_id"]
+    assert joined.json()["actor"]["roles"] == []
+    waiting = client.get("/api/equipment")
+    assert waiting.status_code == 403
+    client.post("/api/auth/logout", headers=CSRF)
+    client.cookies.clear()
+    disabled = client.post(
+        "/api/people/active",
+        headers=dev(client, "anil@harbor.example"),
+        json={"user_id": member_id, "active": False},
+    )
+    assert disabled.status_code == 200, disabled.text
+    blocked = client.post(
+        "/api/auth/login",
+        json={"email": "analyst@harbor.example", "password": "Harbor-join-1"},
+    )
+    assert blocked.status_code == 403
+    assert "disabled" in blocked.json()["detail"].lower()
+
+
+def test_nodal_officer_cannot_invite(client):
+    response = client.post(
+        "/api/people/invites",
+        headers=dev(client, "arun@northshore.example"),
+        json={"email": "extra@northshore.example", "display_name": "Extra Person", "phone": ""},
+    )
+    assert response.status_code == 403
+
+
+def test_dev_bench_signs_in_a_chosen_person(client):
+    bench = client.get("/api/dev/bench")
+    assert bench.status_code == 200, bench.text
+    institutes = bench.json()["institutes"]
+    assert [row["name"] for row in institutes] == ["IIT Delhi", "IIT Bombay", "IIT Madras", "IIT Kanpur", "IIT Kharagpur"]
+    for institute in institutes:
+        assert [person["role"] for person in institute["people"]] == ["IN", "NODAL", "CUSTODIAN"]
+    nodal = institutes[0]["people"][1]
+    signed = client.post("/api/dev/login", json={"user_id": nodal["user_id"]})
+    assert signed.status_code == 200, signed.text
+    assert signed.json()["auth"] == "session"
+    assert signed.json()["actor"]["roles"] == ["NODAL"]
+    assert signed.json()["actor"]["institution_name"] == "IIT Delhi"
+    client.post("/api/auth/logout", headers=CSRF)
+    meera = next(row for row in client.get("/api/dev/actors").json() if row["email"] == "meera@northshore.example")
+    refused = client.post("/api/dev/login", json={"user_id": meera["user_id"]})
+    assert refused.status_code == 404
+
+
+def test_production_rejects_the_development_header(client, monkeypatch):
+    monkeypatch.setenv("APP_ENV", "production")
+    assert client.get("/api/dev/actors").status_code == 404
+    assert client.get("/api/dev/bench").status_code == 404
+    assert client.post("/api/dev/login", json={"user_id": 1}).status_code == 404
+    assert client.get("/api/me", headers={"X-Actor-Id": "1"}).status_code == 401
+    signed = client.post(
+        "/api/auth/login",
+        json={"email": "kabir@southridge.example", "password": DEMO_PASSWORD},
+    )
+    assert signed.status_code == 200, signed.text
+    assert signed.json()["auth"] == "session"
+    assert "secure" in signed.headers["set-cookie"].lower()
+
+
+def test_legacy_sqlite_gains_the_open_request_index(tmp_path):
+    from sqlalchemy import create_engine, text
+
+    from app.db import ensure_schema
+
+    path = tmp_path / "legacy.db"
+    legacy = create_engine("sqlite:///" + path.as_posix())
+    with legacy.begin() as connection:
+        connection.execute(
+            text(
+                """
+                CREATE TABLE inquiries (
+                    id INTEGER PRIMARY KEY,
+                    equipment_id INTEGER NOT NULL,
+                    requesting_institution_id INTEGER NOT NULL,
+                    requested_by INTEGER NOT NULL,
+                    requester_equipment_id INTEGER NOT NULL,
+                    status VARCHAR(16) NOT NULL,
+                    request_note VARCHAR(1000) NOT NULL,
+                    spare_part_name VARCHAR(120) NOT NULL,
+                    decision_note VARCHAR(1000) NOT NULL DEFAULT '',
+                    decided_by INTEGER,
+                    decided_at DATETIME,
+                    created_at DATETIME
+                )
+                """
+            )
+        )
+    ensure_schema(legacy)
+    names = {
+        row[0]
+        for row in legacy.connect().execute(text("SELECT name FROM sqlite_master WHERE type = 'index'"))
+    }
+    assert "inquiries_one_open_part" in names
+    legacy.dispose()
+
+
+def test_production_refuses_sqlite_and_a_default_secret(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("SEED_DEMO", "false")
+    monkeypatch.setenv("CORS_ORIGINS", "https://exchange.example")
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///./equip.db")
+    monkeypatch.setenv("SECRET_KEY", "x" * 40)
+    with pytest.raises(RuntimeError, match="Postgres"):
+        validate_production(get_settings())
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://user:pass@localhost:5432/equip_exchange")
+    monkeypatch.setenv("SECRET_KEY", "dev-only-change-me-not-for-production")
+    with pytest.raises(RuntimeError, match="SECRET_KEY"):
+        validate_production(get_settings())

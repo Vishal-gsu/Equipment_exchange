@@ -1,0 +1,79 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { IconEmpty } from "../../components/BrandSvg";
+import { api, fileUrl } from "../../lib/api";
+
+export default function ApprovalsPage() {
+  const [rows, setRows] = useState(null);
+  const [notes, setNotes] = useState({});
+  const [error, setError] = useState("");
+
+  function load() {
+    api("/api/approvals").then(setRows).catch((reason) => setError(reason.message));
+  }
+  useEffect(load, []);
+
+  async function decide(id, decision) {
+    setError("");
+    try {
+      await api(`/api/inquiries/${id}/decide`, { method: "POST", json: { decision, note: notes[id] || "" } });
+      load();
+    } catch (reason) {
+      setError(reason.message);
+    }
+  }
+
+  if (error && !rows) return <p className="gate-error">{error}</p>;
+  if (!rows) return <p className="gate-quiet">Loading…</p>;
+
+  return (
+    <>
+      <p className="gate-kicker">Incoming spares</p>
+      <h1>Approvals</h1>
+      <p className="gate-lead">Spares other institutes have asked from you. Accepting shares the contact. It does not certify that the part fits.</p>
+      {error && <p className="gate-error">{error}</p>}
+      {rows.length === 0 ? (
+        <div className="gate-empty">
+          <IconEmpty size={36} />
+          <p className="gate-quiet">Nothing is waiting.</p>
+        </div>
+      ) : (
+        <div className="gate-cards">
+          {rows.map((row) => (
+            <article key={row.id} className="gate-card">
+              {row.image_id && <img className="gate-shot" src={fileUrl(row.image_id)} alt={row.equipment_name} />}
+              <p className="gate-kicker">{row.code} · {row.label}</p>
+              <h3>{row.spare_part_name}</h3>
+              <p>Your instrument: {row.equipment_name} · serial {row.serial_number}</p>
+              <p>Asked by {row.requester_institution} for their {row.own_equipment_name}</p>
+              <p>Their note: {row.request_note}</p>
+              {row.decision_note && <p>Reply: {row.decision_note}</p>}
+              {row.contact.length > 0 && (
+                <p className="gate-notice">
+                  Their contact: {row.contact.map((person) => `${person.display_name} · ${person.email} · ${person.phone}`).join("; ")}
+                </p>
+              )}
+              {row.can_decide && (
+                <div className="gate-row-actions">
+                  <input
+                    aria-label="Note if you refuse"
+                    placeholder="Note if you refuse"
+                    value={notes[row.id] || ""}
+                    onChange={(event) => setNotes({ ...notes, [row.id]: event.target.value })}
+                  />
+                  <button className="gate-solid" type="button" onClick={() => decide(row.id, "approved")}>
+                    Accept
+                  </button>
+                  <button className="gate-line gate-line-danger" type="button" onClick={() => decide(row.id, "refused")}>
+                    Refuse
+                  </button>
+                </div>
+              )}
+            </article>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}

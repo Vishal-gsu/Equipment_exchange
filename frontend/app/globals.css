@@ -1,0 +1,35 @@
+:root {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  max-width: 100%;
+  overflow-x: hidden;
+  background: #e7f1fb;
+  color: #04275c;
+  font: 16px/1.5 var(--font-gate), "Segoe UI", sans-serif;
+}
+
+:root[data-theme="dark"],
+:root[data-theme="dark"] body {
+  background: #081426;
+  color: #eaf2fc;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}

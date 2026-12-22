@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+!**/.env.example
+backend/.env
+__pycache__/
+*.pyc
+.pytest_cache/
+*.db
+backend/.venv/
+backend/storage/
+frontend/node_modules/
+frontend/.next/
+.cursor/
+/Equipment Exchange Sci-Tech Landing Page.png
+/Scientific Equipment Spares Exchange Banner.png
+frontend/public/landing-banner.png

@@ -1,0 +1,42 @@
+import { Plus_Jakarta_Sans } from "next/font/google";
+import "./globals.css";
+import "./gate.css";
+import Shell from "../components/Shell";
+
+const gateSans = Plus_Jakarta_Sans({
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700", "800"],
+  variable: "--font-gate",
+  display: "swap",
+});
+
+export const metadata = {
+  title: "RePair",
+  description: "The national equipment matchmaking exchange. Repairing India's science by re-pairing its parts.",
+  referrer: "no-referrer",
+};
+
+const THEME_INIT = `
+(function(){
+  try {
+    var saved = localStorage.getItem('equip_theme');
+    var theme = saved === 'dark' || saved === 'light'
+      ? saved
+      : (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    document.documentElement.dataset.theme = theme;
+  } catch (e) {}
+})();
+`;
+
+export default function RootLayout({ children }) {
+  return (
+    <html lang="en" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT }} />
+      </head>
+      <body className={gateSans.variable}>
+        <Shell>{children}</Shell>
+      </body>
+    </html>
+  );
+}

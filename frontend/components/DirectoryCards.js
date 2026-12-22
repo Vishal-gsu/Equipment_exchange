@@ -1,0 +1,257 @@
+"use client";
+
+import Link from "next/link";
+import { useRef } from "react";
+import {
+  CategoryArtwork,
+  IconArrowRight,
+  IconChevronLeft,
+  IconChevronRight,
+  IconEmpty,
+} from "./BrandSvg";
+import { fileUrl } from "../lib/api";
+
+export function matchesFilter(item, needle, category) {
+  if (category && item.category_name !== category) return false;
+  if (!needle) return true;
+  return [
+    item.equipment_name,
+    item.original_brand,
+    item.original_model,
+    item.part_name,
+    item.institution_name,
+    item.category_name,
+    ...(item.parts || []).map((part) => part.part_name),
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase()
+    .includes(needle);
+}
+
+export function buildQueryHref(basePath, q, category) {
+  const params = new URLSearchParams();
+  if (q && q.trim()) params.set("q", q.trim());
+  if (category) params.set("category", category);
+  const query = params.toString();
+  return query ? `${basePath}?${query}` : basePath;
+}
+
+export function collectCategories(rows = [], needs = []) {
+  const names = new Set();
+  (rows || []).forEach((item) => item.category_name && names.add(item.category_name));
+  (needs || []).forEach((item) => item.category_name && names.add(item.category_name));
+  return [...names].sort();
+}
+
+export function ListedCard({ item, rail = false }) {
+  const cardClass = rail ? "gate-card gate-rail-card" : "gate-card";
+  const parts = (item.parts || []).slice(0, 3);
+  const extraParts = Math.max(0, (item.parts || []).length - parts.length);
+
+  return (
+    <Link href={`/directory/${item.id}`} className={cardClass}>
+      {item.image_id ? (
+        <img className="gate-shot" src={fileUrl(item.image_id)} alt={item.equipment_name} />
+      ) : (
+        <CategoryArtwork category={item.category_name} />
+      )}
+      <p className="gate-kicker">{item.institution_name}</p>
+      <h3>{item.equipment_name}</h3>
+      <p>{item.original_brand} {item.original_model}</p>
+      {parts.length > 0 && (
+        <div className="gate-badge-row">
+          {parts.map((part, idx) => (
+            <span key={`${part.part_name}-${idx}`} className="gate-badge">
+              {part.part_name}{part.offered !== false && part.price_inr ? ` · ₹${Number(part.price_inr).toLocaleString("en-IN")}` : ""}
+            </span>
+          ))}
+          {extraParts > 0 && <span className="gate-badge">+{extraParts} more</span>}
+        </div>
+      )}
+    </Link>
+  );
+}
+
+export function MatchOffer({ item, rail = false, busy = false, onRequest }) {
+  const cardClass = rail ? "gate-card gate-rail-card" : "gate-card";
+  const price = item.price_inr ? `₹${Number(item.price_inr).toLocaleString("en-IN")}` : "";
+
+  return (
+    <article className={cardClass}>
+      {item.image_id ? (
+        <img className="gate-shot" src={fileUrl(item.image_id)} alt={item.equipment_name} />
+      ) : (
+        <CategoryArtwork category={item.category_name} compact />
+      )}
+      <p className="gate-kicker">{item.institution_name}</p>
+      <h3><Link href={`/match/${item.need_id}`}>{item.equipment_name}</Link></h3>
+      <p>{item.original_brand} {item.original_model}</p>
+      {item.asked_equipment ? <p className="gate-quiet">For your {item.asked_part} on {item.asked_equipment}</p> : null}
+      <div className="gate-badge-row">
+        <span className="gate-badge gate-badge-accent">{item.part_name}{price ? ` · ${price}` : ""}</span>
+      </div>
+      <div className="gate-row-actions">
+        <button className="gate-solid" type="button" disabled={busy || item.requested} onClick={() => onRequest(item)}>
+          {item.requested ? "Requested" : "Request this spare"}
+        </button>
+        <Link className="gate-line" href={`/match/${item.need_id}`}>All institutes</Link>
+      </div>
+    </article>
+  );
+}
+
+export function AskedCard({ item, rail = false }) {
+  const cardClass = rail ? "gate-card gate-rail-card" : "gate-card";
+
+  return (
+    <article className={cardClass}>
+      <CategoryArtwork category={item.category_name} compact />
+      <p className="gate-kicker">{item.institution_name}</p>
+      <h3>{item.part_name}</h3>
+      <p>{item.equipment_name}</p>
+      <p>{item.original_brand} {item.original_model}</p>
+      <div className="gate-badge-row">
+        <span className="gate-badge gate-badge-accent">Asked for</span>
+        {item.category_name && <span className="gate-badge">{item.category_name}</span>}
+      </div>
+      <div className="gate-row-actions">
+        <Link className="gate-line" href="/sell">
+          <span>Offer spare</span>
+          <IconArrowRight size={14} />
+        </Link>
+      </div>
+    </article>
+  );
+}
+
+export function needCountLine(count) {
+  if (!count) return "No other institute has listed this spare yet.";
+  if (count === 1) return "1 institute has this spare.";
+  return `${count} institutes have this spare.`;
+}
+
+export function NeedCard({ need, rail = false, active = false, removing = false, onRemove }) {
+  const className = `${rail ? "gate-card gate-rail-card" : "gate-card"}${active ? " is-active" : ""}`;
+  return (
+    <article className={className}>
+      <Link href={`/match/${need.id}`} className="gate-card-link">
+        {need.image_id ? (
+          <img className="gate-shot" src={fileUrl(need.image_id)} alt={need.equipment_name} />
+        ) : (
+          <CategoryArtwork category={need.category_name} compact />
+        )}
+        <p className="gate-kicker">{need.part_name}</p>
+        <h3>{need.equipment_name}</h3>
+        <p>{need.original_brand} {need.original_model}</p>
+        <p className="gate-quiet">{needCountLine(need.match_count)}</p>
+      </Link>
+      {onRemove && (
+        <div className="gate-row-actions">
+          <button className="gate-line gate-line-danger" type="button" disabled={removing} onClick={() => onRemove(need)}>
+            Remove request
+          </button>
+        </div>
+      )}
+    </article>
+  );
+}
+
+export function CarouselRow({
+  title,
+  subtitle,
+  seeMoreHref,
+  seeMoreLabel = "See more",
+  totalCount,
+  isEmpty,
+  emptyLabel,
+  children,
+}) {
+  const railRef = useRef(null);
+
+  function nudge(direction) {
+    if (!railRef.current) return;
+    railRef.current.scrollBy({ left: direction * 320, behavior: "smooth" });
+  }
+
+  return (
+    <section className="gate-rail-section" aria-label={title}>
+      <div className="gate-rail-head">
+        <div>
+          <h2>{title}</h2>
+          <p className="gate-quiet">{subtitle}</p>
+        </div>
+        <div className="gate-rail-controls">
+          {!isEmpty && (
+            <>
+              <button
+                type="button"
+                className="gate-rail-arrow"
+                aria-label={`Scroll ${title} left`}
+                onClick={() => nudge(-1)}
+              >
+                <IconChevronLeft size={16} />
+              </button>
+              <button
+                type="button"
+                className="gate-rail-arrow"
+                aria-label={`Scroll ${title} right`}
+                onClick={() => nudge(1)}
+              >
+                <IconChevronRight size={16} />
+              </button>
+            </>
+          )}
+          <Link className="gate-see-more" href={seeMoreHref}>
+            <span>{seeMoreLabel}</span>
+            <IconArrowRight size={15} />
+          </Link>
+        </div>
+      </div>
+
+      {isEmpty ? (
+        <div className="gate-empty">
+          <IconEmpty size={32} />
+          <p className="gate-quiet">{emptyLabel}</p>
+        </div>
+      ) : (
+        <div className="gate-rail" ref={railRef}>
+          {children}
+          <Link className="gate-rail-end" href={seeMoreHref}>
+            <IconArrowRight size={20} />
+            <span>See all {totalCount}</span>
+          </Link>
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function DirectoryPager({ page, total, pageSize = 9, onPage }) {
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  if (total <= pageSize) return null;
+
+  return (
+    <div className="gate-pager">
+      <button
+        className="gate-line"
+        type="button"
+        disabled={page <= 1}
+        onClick={() => onPage(page - 1)}
+      >
+        <IconChevronLeft size={15} />
+        <span>Previous</span>
+      </button>
+      <span>{page} of {pages}</span>
+      <button
+        className="gate-line"
+        type="button"
+        disabled={page >= pages}
+        onClick={() => onPage(page + 1)}
+      >
+        <span>Next</span>
+        <IconChevronRight size={15} />
+      </button>
+    </div>
+  );
+}
