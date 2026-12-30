@@ -1301,19 +1301,96 @@ def fold_match(value: str) -> str:
     return " ".join((value or "").lower().split())
 
 
+UNRECORDED_PART_FIELDS = (
+    "component make",
+    "component model",
+    "OEM part number",
+    "specs",
+    "quantity",
+)
+
+
+def unrecorded_part_fields() -> list[str]:
+    """Part fields the portal does not store yet. Cards show them as missing."""
+    return list(UNRECORDED_PART_FIELDS)
+
+
+def _listed_offer_rows(db: Session, except_institution_id: int) -> list[Equipment]:
+    return list(
+        db.scalars(
+            select(Equipment).where(
+                Equipment.publication_status == "approved",
+                Equipment.review_status == "allowed",
+                Equipment.offered.is_(True),
+                Equipment.institution_id != except_institution_id,
+            )
+        ).all()
+    )
+
+
+def _match_cards(
+    db: Session,
+    rows: list[Equipment],
+    part_by_equipment: dict[int, EquipmentPart],
+    *,
+    source: str,
+    match_label: str,
+    needs_technical_check: bool,
+) -> list[dict]:
+    if not rows:
+        return []
+    ids = [row.id for row in rows]
+    institutes = {
+        item.id: item
+        for item in db.scalars(select(Institute).where(Institute.id.in_({row.institution_id for row in rows}))).all()
+    }
+    categories = {
+        item.id: item
+        for item in db.scalars(select(Category).where(Category.id.in_({row.category_id for row in rows}))).all()
+    }
+    images = {}
+    for image in db.scalars(
+        select(EquipmentFile).where(EquipmentFile.equipment_id.in_(ids), EquipmentFile.kind == "image").order_by(EquipmentFile.id)
+    ).all():
+        images[image.equipment_id] = image
+    found = []
+    missing = unrecorded_part_fields()
+    for row in rows:
+        part = part_by_equipment.get(row.id)
+        if part is None:
+            continue
+        institute = institutes.get(row.institution_id)
+        category = categories.get(row.category_id)
+        image = images.get(row.id)
+        found.append(
+            {
+                "equipment_id": row.id,
+                "equipment_part_id": part.id,
+                "equipment_name": row.equipment_name,
+                "original_brand": row.original_brand,
+                "original_model": row.original_model,
+                "institution_name": institute.name if institute else "",
+                "city": institute.city if institute else "",
+                "category_name": category.name if category else "",
+                "part_name": part.part_name,
+                "offer_kind": part.offer_kind or "sell",
+                "price_inr": _price_out(part.price_inr),
+                "image_id": image.id if image else None,
+                "source": source,
+                "match_label": match_label,
+                "needs_technical_check": needs_technical_check,
+                "missing_fields": missing,
+            }
+        )
+    found.sort(key=lambda item: (item["institution_name"], item["equipment_name"]))
+    return found
+
+
 def exact_matches(db: Session, *, catalog_model_id: int | None, catalog_part_id: int | None, except_institution_id: int) -> list[dict]:
     """Same catalog instrument and the same catalog part. Brand and model stay on the card."""
     if not catalog_model_id or not catalog_part_id:
         return []
-    rows = db.scalars(
-        select(Equipment).where(
-            Equipment.publication_status == "approved",
-            Equipment.review_status == "allowed",
-            Equipment.offered.is_(True),
-            Equipment.catalog_model_id == catalog_model_id,
-            Equipment.institution_id != except_institution_id,
-        )
-    ).all()
+    rows = [row for row in _listed_offer_rows(db, except_institution_id) if row.catalog_model_id == catalog_model_id]
     if not rows:
         return []
     ids = [row.id for row in rows]
@@ -1325,40 +1402,83 @@ def exact_matches(db: Session, *, catalog_model_id: int | None, catalog_part_id:
         )
     ).all()
     part_by_equipment = {part.equipment_id: part for part in parts}
-    institutes = {
-        item.id: item
-        for item in db.scalars(select(Institute).where(Institute.id.in_({row.institution_id for row in rows}))).all()
-    }
-    images = {}
-    for image in db.scalars(
-        select(EquipmentFile).where(EquipmentFile.equipment_id.in_(ids), EquipmentFile.kind == "image").order_by(EquipmentFile.id)
-    ).all():
-        images[image.equipment_id] = image
-    found = []
-    for row in rows:
-        part = part_by_equipment.get(row.id)
-        if part is None:
+    return _match_cards(
+        db,
+        rows,
+        part_by_equipment,
+        source="exact",
+        match_label="Exact match",
+        needs_technical_check=False,
+    )
+
+
+def possible_matches(
+    db: Session,
+    *,
+    catalog_model_id: int | None,
+    part_name: str,
+    except_institution_id: int,
+    skip_equipment_ids: set[int] | None = None,
+) -> list[dict]:
+    """Same spare name on a different catalog instrument. Not an exact match."""
+    key = fold_match(part_name)
+    if not key:
+        return []
+    skip = skip_equipment_ids or set()
+    rows = []
+    for row in _listed_offer_rows(db, except_institution_id):
+        if row.id in skip:
             continue
-        institute = institutes.get(row.institution_id)
-        image = images.get(row.id)
-        found.append(
-            {
-                "equipment_id": row.id,
-                "equipment_part_id": part.id,
-                "equipment_name": row.equipment_name,
-                "original_brand": row.original_brand,
-                "original_model": row.original_model,
-                "institution_name": institute.name if institute else "",
-                "city": institute.city if institute else "",
-                "part_name": part.part_name,
-                "offer_kind": part.offer_kind or "sell",
-                "price_inr": _price_out(part.price_inr),
-                "image_id": image.id if image else None,
-                "source": "exact",
-            }
+        if catalog_model_id and row.catalog_model_id == catalog_model_id:
+            continue
+        rows.append(row)
+    if not rows:
+        return []
+    ids = [row.id for row in rows]
+    parts = db.scalars(
+        select(EquipmentPart).where(
+            EquipmentPart.equipment_id.in_(ids),
+            EquipmentPart.offered.is_(True),
         )
-    found.sort(key=lambda item: (item["institution_name"], item["equipment_name"]))
-    return found
+    ).all()
+    part_by_equipment: dict[int, EquipmentPart] = {}
+    for part in parts:
+        if fold_match(part.part_name) != key:
+            continue
+        part_by_equipment.setdefault(part.equipment_id, part)
+    matched_rows = [row for row in rows if row.id in part_by_equipment]
+    return _match_cards(
+        db,
+        matched_rows,
+        part_by_equipment,
+        source="possible",
+        match_label="Possible match",
+        needs_technical_check=True,
+    )
+
+
+def matches_for_need(
+    db: Session,
+    *,
+    catalog_model_id: int | None,
+    catalog_part_id: int | None,
+    part_name: str,
+    except_institution_id: int,
+) -> tuple[list[dict], list[dict]]:
+    exact = exact_matches(
+        db,
+        catalog_model_id=catalog_model_id,
+        catalog_part_id=catalog_part_id,
+        except_institution_id=except_institution_id,
+    )
+    possible = possible_matches(
+        db,
+        catalog_model_id=catalog_model_id,
+        part_name=part_name,
+        except_institution_id=except_institution_id,
+        skip_equipment_ids={item["equipment_id"] for item in exact},
+    )
+    return exact, possible
 
 
 def listing_report(db: Session, equipment: Equipment) -> dict:
@@ -1865,16 +1985,23 @@ def create_need(db: Session, actor: dict, payload: dict) -> dict:
     db.add(need)
     db.flush()
     audit(db, actor, "need.create", "part_need", need.id, {"equipment_id": row.id, "notify": need.notify})
-    matches = exact_matches(
+    matches, possible = matches_for_need(
         db,
         catalog_model_id=row.catalog_model_id,
         catalog_part_id=need.catalog_part_id,
+        part_name=need.part_name,
         except_institution_id=actor["institution_id"],
     )
     count = len(matches)
     if count:
         title = "Available"
         body = f"{count} institute{'s' if count != 1 else ''} listed {need.part_name} for {row.equipment_name}."
+    elif possible:
+        title = "Possible match"
+        body = (
+            f"{need.part_name} is listed on a different instrument. "
+            "This needs a technical check. It is not an exact match."
+        )
     else:
         title = "Not available"
         body = f"No other institute has listed {need.part_name} for {row.equipment_name} yet."
@@ -1886,6 +2013,7 @@ def create_need(db: Session, actor: dict, payload: dict) -> dict:
         "notify": need.notify,
         "available": count > 0,
         "matches": matches,
+        "possible_matches": possible,
         "mail_configured": mail_configured(),
         "needs": [{"id": need.id, "part_name": need.part_name}],
     }
@@ -1973,12 +2101,14 @@ def list_my_needs(db: Session, actor: dict) -> list[dict]:
             "original_brand": equipment.original_brand if equipment else "",
             "original_model": equipment.original_model if equipment else "",
             "matches": [],
+            "possible_matches": [],
         }
         if need.status == "open" and equipment is not None:
-            view["matches"] = exact_matches(
+            view["matches"], view["possible_matches"] = matches_for_need(
                 db,
                 catalog_model_id=equipment.catalog_model_id,
                 catalog_part_id=need.catalog_part_id,
+                part_name=need.part_name,
                 except_institution_id=actor["institution_id"],
             )
         views.append(view)
@@ -1996,8 +2126,9 @@ def _match_label(status: str) -> str:
         "institute": "Waiting",
         "requested": "Waiting",
         "approved": "Accepted",
-        "chosen": "Accepted",
-        "handed_over": "Accepted",
+        "chosen": "Chosen",
+        "handed_over": "Handed over",
+        "expired": "Expired",
         "refused": "Refused",
         "home_refused": "Refused",
         "closed": "Closed",
@@ -2067,13 +2198,14 @@ def auto_matches(db: Session, actor: dict, need_id: int = 0) -> list[dict]:
             continue
         category = db.get(Category, equipment.category_id)
         held_image = _latest_file(db, equipment.id, "image")
-        matches = exact_matches(
+        matches, possible = matches_for_need(
             db,
             catalog_model_id=equipment.catalog_model_id,
             catalog_part_id=need.catalog_part_id,
+            part_name=need.part_name,
             except_institution_id=actor["institution_id"],
         )
-        for match in matches:
+        for match in [*matches, *possible]:
             match["requested"] = (match["equipment_id"], need.part_name.lower()) in waiting
             state = states.get((need.id, match["equipment_id"])) or states.get((0, match["equipment_id"], need.part_name.lower()))
             match["request_status"] = state["status"] if state else ""
@@ -2083,6 +2215,7 @@ def auto_matches(db: Session, actor: dict, need_id: int = 0) -> list[dict]:
             match["contact"] = state["contact"] if state else []
             match["request_label"] = _match_label(match["request_status"])
         matches.sort(key=lambda item: (_match_rank(item.get("request_status") or ""), item["institution_name"]))
+        possible.sort(key=lambda item: (_match_rank(item.get("request_status") or ""), item["institution_name"]))
         board.append(
             {
                 "id": need.id,
@@ -2095,7 +2228,9 @@ def auto_matches(db: Session, actor: dict, need_id: int = 0) -> list[dict]:
                 "category_name": category.name if category else "",
                 "image_id": held_image.id if held_image else None,
                 "match_count": len(matches),
+                "possible_count": len(possible),
                 "matches": matches,
+                "possible_matches": possible,
             }
         )
     if need_id and not board:
@@ -2285,15 +2420,24 @@ def _count(db: Session, statement) -> int:
 
 
 def _request_counts(statuses: list[str]) -> dict:
+    requested = len(statuses)
     waiting = sum(1 for status in statuses if status in ("institute", "requested"))
-    accepted = sum(1 for status in statuses if status in ("approved", "chosen", "handed_over"))
+    accepted = sum(1 for status in statuses if status == "approved")
+    chosen = sum(1 for status in statuses if status == "chosen")
     refused = sum(1 for status in statuses if status in ("refused", "home_refused"))
-    decided = accepted + refused
+    expired = sum(1 for status in statuses if status == "expired")
+    handed_over = sum(1 for status in statuses if status == "handed_over")
+    accepted_any = accepted + chosen + handed_over
+    decided = accepted_any + refused
     return {
+        "requested": requested,
         "waiting": waiting,
         "accepted": accepted,
+        "chosen": chosen,
         "refused": refused,
-        "acceptance_rate": round(100 * accepted / decided) if decided else None,
+        "expired": expired,
+        "handed_over": handed_over,
+        "acceptance_rate": round(100 * accepted_any / decided) if decided else None,
     }
 
 
@@ -2402,6 +2546,10 @@ def admin_summary(db: Session, actor: dict) -> dict:
             "institutes": _count(db, select(func.count(Institute.id))),
             "listed_instruments": _count(db, select(func.count(Equipment.id)).where(*exchange_listed)),
             "open_spare_asks": _count(db, select(func.count(PartNeed.id)).where(PartNeed.status == "open")),
+            "requests_requested": _count(
+                db,
+                select(func.count(Inquiry.id)).where(Inquiry.removed_at.is_(None)),
+            ),
             "requests_waiting": _count(
                 db,
                 select(func.count(Inquiry.id)).where(
@@ -2413,7 +2561,35 @@ def admin_summary(db: Session, actor: dict) -> dict:
                 db,
                 select(func.count(Inquiry.id)).where(
                     Inquiry.removed_at.is_(None),
-                    Inquiry.status.in_(("approved", "chosen", "handed_over")),
+                    Inquiry.status == "approved",
+                ),
+            ),
+            "requests_chosen": _count(
+                db,
+                select(func.count(Inquiry.id)).where(
+                    Inquiry.removed_at.is_(None),
+                    Inquiry.status == "chosen",
+                ),
+            ),
+            "requests_refused": _count(
+                db,
+                select(func.count(Inquiry.id)).where(
+                    Inquiry.removed_at.is_(None),
+                    Inquiry.status.in_(("refused", "home_refused")),
+                ),
+            ),
+            "requests_expired": _count(
+                db,
+                select(func.count(Inquiry.id)).where(
+                    Inquiry.removed_at.is_(None),
+                    Inquiry.status == "expired",
+                ),
+            ),
+            "requests_handed_over": _count(
+                db,
+                select(func.count(Inquiry.id)).where(
+                    Inquiry.removed_at.is_(None),
+                    Inquiry.status == "handed_over",
                 ),
             ),
         },

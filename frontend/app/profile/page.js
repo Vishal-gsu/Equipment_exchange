@@ -3,14 +3,11 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { CategoryArtwork, IconEmpty, IconHub } from "../../components/BrandSvg";
+import { requestCountLine } from "../../components/DirectoryCards";
 import { api, fileUrl } from "../../lib/api";
 
 function orderCount(rows) {
-  const waiting = rows.filter((row) => row.status === "institute" || row.status === "requested").length;
-  const accepted = rows.filter((row) => ["approved", "chosen", "handed_over"].includes(row.status)).length;
-  const refused = rows.filter((row) => row.status === "refused" || row.status === "home_refused" || row.status === "closed").length;
-  if (!rows.length) return "None yet";
-  return `${waiting} waiting · ${accepted} accepted · ${refused} refused`;
+  return requestCountLine(rows);
 }
 
 const BANDS = [
