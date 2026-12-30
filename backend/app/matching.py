@@ -13,6 +13,7 @@ import logging
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.llm_log import input_key, record_llm_call
 from app.logic import RuleError, fold_match
 from app.models import CatalogModel, CatalogPart, Category, Equipment, EquipmentFile, EquipmentPart, Institute
 from app.prompts import MATCH_SYSTEM, match_user
@@ -95,12 +96,15 @@ def match_spares(db: Session, actor: dict, query: str, category_id: int | None, 
                 )
                 for item in pool
             ]
+            rank_key = input_key("rank", needle, category_id or 0, *[item["ref"] for item in pool])
             try:
                 data = complete_json(MATCH_SYSTEM, match_user(needle, lines))
                 called = True
                 suggestions = _picks(data, pool)
+                record_llm_call(db, purpose="search_rank", key=rank_key, reused=False)
             except Exception:
                 logger.exception("spare ranking skipped")
+                record_llm_call(db, purpose="search_rank", key=rank_key, reused=False)
     return {
         "query": needle,
         "configured": configured_now,
