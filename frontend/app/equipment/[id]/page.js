@@ -19,7 +19,7 @@ export default function EditEquipmentPage() {
   return (
     <>
       <h1>Edit {item.equipment_name}</h1>
-      <EquipmentForm initial={{ ...item, parts: item.parts.length ? item.parts : [{ part_name: "", condition_code: "faulty", offered: false }] }} equipmentId={item.id} />
+      <EquipmentForm initial={{ ...item, listing_reason: item.operational_status === "condemned" ? "retired" : "down_parts", parts: item.parts.length ? item.parts : [{ part_name: "", condition_code: "working", offered: false, offer_kind: "" }] }} equipmentId={item.id} />
     </>
   );
 }

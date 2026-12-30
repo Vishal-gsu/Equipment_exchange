@@ -3,21 +3,28 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
-import { MatchOffer } from "../../../components/DirectoryCards";
+import { DirectoryPager, MatchOffer } from "../../../components/DirectoryCards";
 import { api } from "../../../lib/api";
+
+const PAGE_SIZE = 9;
 
 export default function MatchDetailPage() {
   const router = useRouter();
   const params = useParams();
   const needId = params.needId;
   const [need, setNeed] = useState(null);
+  const [page, setPage] = useState(1);
   const [asking, setAsking] = useState(0);
   const [removing, setRemoving] = useState(false);
   const [error, setError] = useState("");
 
-  useEffect(() => {
+  function load() {
     if (!needId) return;
     api(`/api/matches/${needId}`).then(setNeed).catch((reason) => setError(reason.message));
+  }
+
+  useEffect(() => {
+    load();
   }, [needId]);
 
   async function requestMatch(match) {
@@ -30,13 +37,24 @@ export default function MatchDetailPage() {
           own_equipment_id: need.equipment_id,
           spare_part_name: match.part_name,
           note: need.note,
+          need_id: need.id,
         },
       });
-      setNeed(await api(`/api/matches/${needId}`));
+      load();
     } catch (reason) {
       setError(reason.message);
     } finally {
       setAsking(0);
+    }
+  }
+
+  async function chooseMatch(match) {
+    setError("");
+    try {
+      await api(`/api/inquiries/${match.request_id}/choose`, { method: "POST" });
+      router.push(`/requests/${match.request_id}`);
+    } catch (reason) {
+      setError(reason.message);
     }
   }
 
@@ -74,7 +92,7 @@ export default function MatchDetailPage() {
           </p>
           {need.matches.length === 0 && <p className="gate-quiet">Not available. The ask stays open.</p>}
           <div className="gate-cards">
-            {need.matches.map((match) => (
+            {need.matches.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map((match) => (
               <MatchOffer
                 key={match.equipment_id}
                 item={{
@@ -82,12 +100,15 @@ export default function MatchDetailPage() {
                   need_id: need.id,
                   own_equipment_id: need.equipment_id,
                   note: need.note,
+                  can_choose: match.request_status === "approved",
                 }}
                 busy={asking === match.equipment_id}
                 onRequest={requestMatch}
+                onChoose={chooseMatch}
               />
             ))}
           </div>
+          <DirectoryPager page={page} total={need.matches.length} pageSize={PAGE_SIZE} onPage={setPage} />
         </>
       )}
     </>

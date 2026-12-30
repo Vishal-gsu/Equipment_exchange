@@ -1,9 +1,17 @@
 :root {
   color-scheme: light;
+  --logo-stem: #162328;
+  --logo-teal: #0d5c5c;
+  --logo-copper: #b85431;
+  --logo-cut: #fcf9f4;
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
+  --logo-stem: #f0eae0;
+  --logo-teal: #4ec0ba;
+  --logo-copper: #e58f68;
+  --logo-cut: #16262a;
 }
 
 * {
@@ -16,15 +24,15 @@ body {
   padding: 0;
   max-width: 100%;
   overflow-x: hidden;
-  background: #e7f1fb;
-  color: #04275c;
-  font: 16px/1.5 var(--font-gate), "Segoe UI", sans-serif;
+  background: #f6f1e7;
+  color: #162328;
+  font: 16px/1.5 var(--font-gate), -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
 :root[data-theme="dark"],
 :root[data-theme="dark"] body {
-  background: #081426;
-  color: #eaf2fc;
+  background: #0d1719;
+  color: #f0eae0;
 }
 
 button,
@@ -32,4 +40,34 @@ input,
 select,
 textarea {
   font: inherit;
+}
+
+/* ==========================================================================
+   Redesigned RePair Brand Mark & Artistic Wordmark (Global)
+   ========================================================================== */
+
+.rp-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+  line-height: 1;
+}
+
+.rp-brand-light {
+  --logo-stem: #f0eae0;
+  --logo-teal: #4ec0ba;
+  --logo-copper: #e58f68;
+  --logo-cut: #132226;
+}
+
+.rp-mark {
+  display: block;
+  flex-shrink: 0;
+}
+
+.rp-wordmark-svg {
+  display: block;
+  width: auto;
+  flex-shrink: 0;
 }

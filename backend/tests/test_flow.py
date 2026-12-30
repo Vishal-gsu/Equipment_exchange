@@ -28,7 +28,7 @@ def test_custodian_listing_waits_and_admin_listing_is_public(client):
         "serial_number": "NS-PUMP-9",
         "operational_status": "down",
         "working_condition": "not_working",
-        "parts": [{"part_name": "Seal", "condition_code": "faulty", "price_inr": 500}],
+        "parts": [{"part_name": "Seal", "condition_code": "working", "offered": True, "price_inr": 500}],
     }
     draft = client.post("/api/equipment", headers=as_user(client, "lata@northshore.example"), json=body)
     assert draft.status_code == 200

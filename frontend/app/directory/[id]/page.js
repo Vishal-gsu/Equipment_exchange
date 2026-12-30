@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { CategoryArtwork, IconShield } from "../../../components/BrandSvg";
+import FieldLabel from "../../../components/FieldLabel";
 import { api, fileUrl } from "../../../lib/api";
 
 export default function DirectoryItemPage() {
@@ -72,7 +73,7 @@ export default function DirectoryItemPage() {
           <h2>Ask for a spare</h2>
           {message && <p className="gate-notice">{message}</p>}
           {error && <p className="gate-error">{error}</p>}
-          <label htmlFor="own">Your instrument that needs it</label>
+          <FieldLabel htmlFor="own" required>Your instrument that needs it</FieldLabel>
           <select id="own" value={ownId} onChange={(event) => setOwnId(event.target.value)} required>
             {item.my_equipment.map((mine) => (
               <option key={mine.id} value={mine.id}>
@@ -80,9 +81,9 @@ export default function DirectoryItemPage() {
               </option>
             ))}
           </select>
-          <label htmlFor="spare">Spare part</label>
+          <FieldLabel htmlFor="spare" required>Spare part</FieldLabel>
           <input id="spare" value={spare} onChange={(event) => setSpare(event.target.value)} required />
-          <label htmlFor="note">Note</label>
+          <FieldLabel htmlFor="note" required>Note</FieldLabel>
           <textarea id="note" value={note} onChange={(event) => setNote(event.target.value)} required />
           <button className="gate-solid" type="submit">Request this spare</button>
         </form>

@@ -80,6 +80,12 @@ class Settings:
     admin_email: str
     admin_password: str
     admin_institute: str
+    otp_email: bool
+    otp_phone: bool
+    sms_url: str
+    sms_key: str
+    sms_sender: str
+    color_lab: bool
 
 
 def get_settings() -> Settings:
@@ -116,6 +122,12 @@ def get_settings() -> Settings:
         admin_email=os.environ.get("ADMIN_EMAIL", "").strip(),
         admin_password=os.environ.get("ADMIN_PASSWORD", ""),
         admin_institute=os.environ.get("ADMIN_INSTITUTE", "RePair").strip() or "RePair",
+        otp_email=_flag("OTP_EMAIL", False),
+        otp_phone=_flag("OTP_PHONE", False),
+        sms_url=os.environ.get("SMS_URL", "").strip(),
+        sms_key=os.environ.get("SMS_KEY", "").strip(),
+        sms_sender=os.environ.get("SMS_SENDER", "").strip(),
+        color_lab=_flag("COLOR_LAB", False),
     )
 
 

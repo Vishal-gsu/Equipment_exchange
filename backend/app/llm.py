@@ -22,7 +22,7 @@ def configured() -> bool:
 
 def status(ping: bool) -> dict:
     """What the running process will call. The key itself is never returned."""
-    from app.prompts import CATALOG_SYSTEM, MATCH_SYSTEM, PING_SYSTEM, PING_USER
+    from app.prompts import CATALOG_SYSTEM, MATCH_SYSTEM, PING_SYSTEM, PING_USER, PREPARE_SYSTEM
 
     settings = get_settings()
     result = {
@@ -34,6 +34,7 @@ def status(ping: bool) -> dict:
         "detail": "Set LLM_API_KEY in backend/.env and start the API again. The file is read at startup.",
         "prompts": {
             "unknown_instrument": CATALOG_SYSTEM,
+            "prepare_instrument": PREPARE_SYSTEM,
             "spare_match": MATCH_SYSTEM,
         },
     }

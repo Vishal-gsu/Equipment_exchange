@@ -9,8 +9,9 @@ class EquipmentIn(BaseModel):
     instrument_revision: str = ""
     serial_number: str
     local_asset_number: str = ""
-    operational_status: str
-    working_condition: str
+    operational_status: str = ""
+    working_condition: str = ""
+    listing_reason: str = ""
     consolidation_opt_in: bool = False
     catalog_model_id: int | None = None
     parts: list[dict] = []
@@ -24,11 +25,13 @@ class NeedIn(BaseModel):
     instrument_revision: str = ""
     serial_number: str
     local_asset_number: str = ""
-    operational_status: str
-    working_condition: str
-    part_name: str
+    operational_status: str = ""
+    working_condition: str = ""
+    listing_reason: str = ""
+    part_name: str = ""
     catalog_model_id: int | None = None
     catalog_part_id: int | None = None
+    parts: list[dict] = []
     note: str
     notify: bool = False
 
@@ -36,6 +39,13 @@ class NeedIn(BaseModel):
 class CatalogSuggestIn(BaseModel):
     category_id: int
     name: str = Field(max_length=160)
+
+
+class CatalogPrepareIn(BaseModel):
+    category_id: int
+    name: str = Field(max_length=160)
+    brand: str = Field(default="", max_length=120)
+    model: str = Field(default="", max_length=120)
 
 
 class MatchIn(BaseModel):
@@ -52,6 +62,7 @@ class InquiryIn(BaseModel):
     own_equipment_id: int
     spare_part_name: str
     note: str
+    need_id: int | None = None
 
 
 class ReleaseIn(BaseModel):
@@ -76,12 +87,51 @@ class DevLoginIn(BaseModel):
 class LoginIn(BaseModel):
     email: str = Field(max_length=160)
     password: str = Field(max_length=128)
+    remember: bool = False
 
 
 class RegisterIn(BaseModel):
     institute_name: str = Field(max_length=160)
     email: str = Field(max_length=160)
     password: str = Field(max_length=128)
+    address: str = Field(default="", max_length=240)
+    city: str = Field(default="", max_length=80)
+    state: str = Field(default="", max_length=80)
+    display_name: str = Field(default="", max_length=160)
+    position: str = Field(default="", max_length=120)
+    phone: str = Field(default="", max_length=40)
+
+
+class OtpStartIn(BaseModel):
+    purpose: str = Field(max_length=16)
+    channel: str = Field(max_length=8)
+    destination: str = Field(max_length=160)
+    email: str = Field(default="", max_length=160)
+
+
+class OtpVerifyIn(BaseModel):
+    purpose: str = Field(max_length=16)
+    codes: dict[str, str] = {}
+    email: str = Field(default="", max_length=160)
+    phone: str = Field(default="", max_length=40)
+    password: str = Field(default="", max_length=128)
+    remember: bool = False
+
+
+class ForgotIn(BaseModel):
+    email: str = Field(max_length=160)
+    channel: str = Field(default="email", max_length=8)
+
+
+class ResetIn(BaseModel):
+    email: str = Field(max_length=160)
+    channel: str = Field(default="email", max_length=8)
+    code: str = Field(max_length=12)
+    password: str = Field(max_length=128)
+
+
+class ReviewIn(BaseModel):
+    reason: str = Field(default="", max_length=400)
 
 
 class BootstrapIn(BaseModel):

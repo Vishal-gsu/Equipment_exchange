@@ -3,8 +3,10 @@
 import Link from "next/link";
 import { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { NeedCard } from "../../components/DirectoryCards";
+import { DirectoryPager, NeedCard } from "../../components/DirectoryCards";
 import { api } from "../../lib/api";
+
+const PAGE_SIZE = 9;
 
 export default function MatchPage() {
   return (
@@ -17,6 +19,7 @@ export default function MatchPage() {
 function MatchBoard() {
   const focus = useSearchParams().get("need");
   const [board, setBoard] = useState(null);
+  const [page, setPage] = useState(1);
   const [removing, setRemoving] = useState(0);
   const [error, setError] = useState("");
 
@@ -47,17 +50,20 @@ function MatchBoard() {
         <p className="gate-quiet">You have no open spare yet. <Link href="/buy">Buy a spare</Link> and it shows here.</p>
       )}
       {board && board.length > 0 && (
-        <div className="gate-cards">
-          {board.map((need) => (
-            <NeedCard
-              key={need.id}
-              need={need}
-              active={String(need.id) === focus}
-              removing={removing === need.id}
-              onRemove={removeNeed}
-            />
-          ))}
-        </div>
+        <>
+          <div className="gate-cards">
+            {board.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map((need) => (
+              <NeedCard
+                key={need.id}
+                need={need}
+                active={String(need.id) === focus}
+                removing={removing === need.id}
+                onRemove={removeNeed}
+              />
+            ))}
+          </div>
+          <DirectoryPager page={page} total={board.length} pageSize={PAGE_SIZE} onPage={setPage} />
+        </>
       )}
     </>
   );

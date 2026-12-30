@@ -45,6 +45,12 @@ def dev_actors(db: Session = Depends(get_db)):
     return rows
 
 
+@router.get("/api/dev/ui")
+def dev_ui():
+    settings = get_settings()
+    return {"color_lab": settings.app_env == "development" and settings.color_lab}
+
+
 @router.get("/api/categories")
 def categories(db: Session = Depends(get_db)):
     from app.models import Category

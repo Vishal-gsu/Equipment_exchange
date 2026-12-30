@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import FieldLabel from "../../components/FieldLabel";
 import { api, appBase } from "../../lib/api";
 
 export default function PeoplePage() {
@@ -78,20 +79,20 @@ export default function PeoplePage() {
           <form className="gate-form" style={{ marginTop: "0.9rem" }} onSubmit={sendInvite}>
             <div className="gate-fields">
               <div>
-                <label htmlFor="invite-name">Name</label>
+                <FieldLabel htmlFor="invite-name" required>Name</FieldLabel>
                 <input id="invite-name" value={invite.display_name} onChange={(event) => setInvite({ ...invite, display_name: event.target.value })} required />
               </div>
               <div>
-                <label htmlFor="invite-email">Email</label>
+                <FieldLabel htmlFor="invite-email" required>Email</FieldLabel>
                 <input id="invite-email" type="email" value={invite.email} onChange={(event) => setInvite({ ...invite, email: event.target.value })} required />
               </div>
             </div>
-            <label htmlFor="invite-phone">Phone</label>
+            <FieldLabel htmlFor="invite-phone">Phone</FieldLabel>
             <input id="invite-phone" value={invite.phone} onChange={(event) => setInvite({ ...invite, phone: event.target.value })} />
             <button className="gate-solid" type="submit">Create invite</button>
             {joinPath && (
               <>
-                <label htmlFor="invite-link">Invite link</label>
+                <FieldLabel htmlFor="invite-link">Invite link</FieldLabel>
                 <input id="invite-link" readOnly value={joinPath} onFocus={(event) => event.target.select()} />
               </>
             )}

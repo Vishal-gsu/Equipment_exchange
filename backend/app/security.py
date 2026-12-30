@@ -58,17 +58,17 @@ def cookie_path() -> str:
     return get_settings().base_path or "/"
 
 
-def attach_session_cookie(response: Response, raw_token: str) -> None:
+def attach_session_cookie(response: Response, raw_token: str, remember: bool = False) -> None:
     settings = get_settings()
-    response.set_cookie(
-        SESSION_COOKIE,
-        raw_token,
-        httponly=True,
-        secure=settings.app_env == "production",
-        samesite="lax",
-        max_age=settings.session_hours * 3600,
-        path=cookie_path(),
-    )
+    cookie = {
+        "httponly": True,
+        "secure": settings.app_env == "production",
+        "samesite": "lax",
+        "path": cookie_path(),
+    }
+    if remember:
+        cookie["max_age"] = 30 * 24 * 3600
+    response.set_cookie(SESSION_COOKIE, raw_token, **cookie)
 
 
 def clear_session_cookie(response: Response) -> None:

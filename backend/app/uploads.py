@@ -8,6 +8,16 @@ from pathlib import Path
 from app.logic import RuleError
 
 MAX_BYTES = 8_000_000
+IMAGE_MAX_BYTES = 4_000_000
+PDF_MAX_BYTES = 5_000_000
+
+
+def max_bytes(kind: str) -> int:
+    if kind == "pdf":
+        return PDF_MAX_BYTES
+    if kind == "image":
+        return IMAGE_MAX_BYTES
+    return MAX_BYTES
 
 _MIME_SUFFIX = {
     "image/jpeg": ".jpg",
@@ -21,10 +31,12 @@ _MIME_SUFFIX = {
 def detected_mime(kind: str, raw: bytes) -> str:
     if kind not in {"image", "pdf"}:
         raise RuleError("invalid", "Attach a photograph or a PDF.")
+    limit = max_bytes(kind)
+    label = "4 MB" if kind == "image" else "5 MB"
     if not raw or len(raw) < 16:
-        raise RuleError("invalid", "The file must be present and under 8 MB.")
-    if len(raw) > MAX_BYTES:
-        raise RuleError("invalid", "The file must be present and under 8 MB.")
+        raise RuleError("invalid", f"The file must be present and under {label}.")
+    if len(raw) > limit:
+        raise RuleError("invalid", f"The file must be present and under {label}.")
     if kind == "pdf":
         if raw.startswith(b"%PDF-"):
             return "application/pdf"

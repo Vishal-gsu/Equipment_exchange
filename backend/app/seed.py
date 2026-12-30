@@ -10,7 +10,18 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import CatalogModel, CatalogPart, Category, Duty, Equipment, EquipmentPart, Institute, User
+from app.models import (
+    CatalogDecision,
+    CatalogModel,
+    CatalogPart,
+    Category,
+    Duty,
+    Equipment,
+    EquipmentPart,
+    Institute,
+    PartNeed,
+    User,
+)
 from app.security import hash_password
 
 CATEGORIES = [
@@ -37,18 +48,75 @@ DEMO_EMAILS = (
 # category code, instrument, spare parts, a usual brand, a usual model.
 # The form and the catalog page both read this list. Brand and model stay on the listing.
 CATALOG = (
-    ("diffraction", "Powder XRD", ("X-ray tube", "Detector", "Goniometer", "Sample stage", "Chiller", "High voltage generator", "Slit assembly"), "Rigaku", "MiniFlex"),
-    ("diffraction", "Single crystal XRD", ("X-ray tube", "Detector", "Goniometer", "Cryostream"), "Bruker", "D8 Venture"),
-    ("spectroscopy", "HPLC system", ("Pump seal", "Column", "Lamp", "Detector", "Injector"), "Agilent", "1260 Infinity"),
-    ("spectroscopy", "FTIR spectrometer", ("IR source", "Beamsplitter", "Detector", "Laser"), "Thermo", "Nicolet iS50"),
-    ("spectroscopy", "Raman spectrometer", ("Laser", "Detector", "Grating", "Notch filter"), "Horiba", "LabRAM HR"),
-    ("spectroscopy", "UV-Vis spectrophotometer", ("Lamp", "Detector", "Monochromator"), "Shimadzu", "UV-1900i"),
-    ("spectroscopy", "GC-MS system", ("Column", "Ion source", "Filament", "Detector", "Vacuum pump"), "Agilent", "8890"),
-    ("microscopy", "Upright microscope", ("Lamp", "Objective", "Eyepiece", "Camera"), "Olympus", "BX53"),
-    ("microscopy", "Scanning electron microscope", ("Electron gun", "Detector", "Aperture", "Stage", "Vacuum pump"), "Zeiss", "EVO 10"),
-    ("precision", "Refrigerated centrifuge", ("Rotor", "Motor", "Lid lock", "Compressor"), "Eppendorf", "5810 R"),
-    ("precision", "Analytical balance", ("Load cell", "Weighing pan", "Draft shield", "Calibration weight"), "Mettler", "XPR205"),
-    ("vacuum_cryogenics", "Turbo pump", ("Seal", "Bearing", "Controller"), "Pfeiffer", "HiPace 80"),
+    ("spectroscopy", "FTIR spectrometer", ("Beamsplitter", "IR source", "Detector", "Laser", "Sample compartment window", "Desiccant cartridge", "Interferometer mirror", "ATR crystal", "KBr window", "Humidity indicator", "Purge regulator", "Electronics board", "Sample holder", "Mirror assembly"), "Thermo", "Nicolet iS50"),
+    ("spectroscopy", "GC-MS system", ("Column", "Detector", "Filament", "Ion source", "Vacuum pump", "Ion gauge", "Transfer line heater", "Septum", "Liner", "Electron multiplier", "Quadrupole rods", "Source heater", "Capillary interface", "Filament assembly"), "Agilent", "8890"),
+    ("spectroscopy", "HPLC system", ("Column", "Detector", "Injector", "Lamp", "Pump seal", "Check valve", "Piston seal", "Flow cell", "Autosampler needle", "Degasser membrane", "Solvent filter", "Gradient valve", "Pressure sensor", "Column oven heater", "Tubing ferrule"), "Agilent", "1260 Infinity"),
+    ("spectroscopy", "Raman spectrometer", ("Detector", "Grating", "Laser", "Notch filter", "Objective lens", "CCD camera", "Spectrograph", "Fiber optic probe", "Sample stage", "Laser power supply", "Filter wheel", "Slit", "Optics bench", "Cooling fan", "Electronics module"), "Horiba", "LabRAM HR"),
+    ("spectroscopy", "UV-Vis spectrophotometer", ("Detector", "Lamp", "Monochromator", "Deuterium lamp", "Tungsten lamp", "Cuvette holder", "Photomultiplier tube", "Beam splitter", "Slit assembly", "Sample compartment", "Wavelength drive motor", "Electronics board", "Filter", "Light source assembly", "Reference beam optics"), "Shimadzu", "UV-1900i"),
+    ("spectroscopy", "Atomic absorption spectrometer", ("Hollow cathode lamp", "Deuterium lamp", "Nebulizer", "Burner head", "Graphite tube", "Spray chamber", "Monochromator", "Detector", "Gas regulator", "Igniter", "Electrode", "Atomizer", "Optical bench", "Flame sensor", "Autosampler probe"), "Shimadzu", "AA-7000"),
+    ("spectroscopy", "ICP-OES system", ("Torch", "Nebulizer", "Spray chamber", "RF coil", "Detector", "Peristaltic pump tubing", "Argon filter", "Optics window", "Plasma generator", "Autosampler probe", "Drain tube", "Injector", "Coolant system", "Electronics board", "Lens"), "Thermo", "iCAP 7000"),
+    ("spectroscopy", "NMR spectrometer", ("Probe", "Magnet shim coil", "RF amplifier", "Console electronics", "Sample spinner", "Lock channel", "Gradient coil", "Temperature controller", "RF filter", "Preamplifier", "Shim power supply", "Sample lift", "Detector", "Magnet dewar", "Cryoprobe insert"), "Bruker", "Avance"),
+    ("spectroscopy", "Fluorescence spectrophotometer", ("Xenon lamp", "Detector", "Monochromator", "Excitation monochromator", "Emission monochromator", "Sample compartment", "PMT detector", "Filter wheel", "Optics bench", "Electronics board", "Cuvette holder", "Slit", "Cooling system", "Reference channel", "Photodiode"), "Horiba", "FluoroMax"),
+    ("spectroscopy", "XPS system", ("X-ray source", "Electron analyzer", "Detector", "Ion gun", "Sample stage", "Vacuum pump", "Charge neutralizer", "Entrance slit", "Lens system", "Electronics board", "High voltage supply", "Sample holder", "Flood gun", "Energy analyzer", "Transfer lens"), "Thermo", "K-Alpha"),
+    ("microscopy", "Scanning electron microscope", ("Aperture", "Detector", "Electron gun", "Stage", "Vacuum pump", "Filament", "Wehnelt cylinder", "Column lens", "Scan coil", "Sample holder", "High voltage cable", "Ion pump", "Stage motor", "Electronics board", "Aperture holder"), "Zeiss", "EVO 10"),
+    ("microscopy", "Transmission electron microscope", ("Electron gun", "Objective lens", "Condenser lens", "Detector", "Aperture", "Stage", "Vacuum pump", "Filament", "Sample holder", "Camera", "High voltage supply", "Ion pump", "Lens current regulator", "Goniometer", "Column"), "JEOL", "JEM-2100"),
+    ("microscopy", "Upright microscope", ("Camera", "Eyepiece", "Lamp", "Objective", "Condenser", "Stage", "Nosepiece", "Focus knob", "Illuminator", "Filter cube", "Dichroic mirror", "Polarizer", "Analyzer", "Lamp housing", "Objective turret"), "Olympus", "BX53"),
+    ("microscopy", "Confocal microscope", ("Laser", "Detector", "Objective", "Dichroic mirror", "Pinhole", "Galvo scanner", "Photomultiplier tube", "Filter set", "Stage", "Electronics board", "Cooling system", "Beam expander", "Aperture", "Camera", "Sample holder"), "Zeiss", "LSM 880"),
+    ("microscopy", "Atomic force microscope", ("Cantilever", "Tip", "Laser", "Photodetector", "Piezo scanner", "Stage", "Electronics controller", "Force sensor", "Sample holder", "Feedback electronics", "Approach motor", "Optics module", "Vibration isolation", "Head assembly", "Probe holder"), "Bruker", "Dimension Icon"),
+    ("microscopy", "Fluorescence microscope", ("Lamp", "Filter cube", "Dichroic mirror", "Objective", "Camera", "Excitation filter", "Emission filter", "Stage", "Condenser", "Illuminator", "Nosepiece", "Electronics board", "Cooling fan", "Sample holder", "Eyepiece"), "Nikon", "Eclipse Ni"),
+    ("microscopy", "Inverted microscope", ("Objective", "Camera", "Stage", "Condenser", "Lamp", "Filter cube", "Dichroic mirror", "Nosepiece", "Focus mechanism", "Illuminator", "Sample holder", "Electronics board", "Cooling system", "Polarizer", "Analyzer"), "Olympus", "IX73"),
+    ("microscopy", "Stereo microscope", ("Objective", "Eyepiece", "Lamp", "Zoom lens", "Stage", "Illuminator", "Camera", "Focus knob", "Electronics board", "Filter", "Sample holder", "Power supply", "Mirror", "Light guide", "Base"), "Olympus", "SZX16"),
+    ("diffraction", "Powder XRD", ("X-ray tube", "Detector", "Goniometer", "Chiller", "High voltage generator", "Sample stage", "Slit assembly", "Beam stop", "Monochromator", "Cooling unit", "Electronics board", "Filter", "Stage motor", "Collimator", "Sample holder"), "Rigaku", "MiniFlex"),
+    ("diffraction", "Single crystal XRD", ("X-ray tube", "Detector", "Goniometer", "Cryostream", "High voltage generator", "Sample stage", "Slit", "Beam stop", "Cooling unit", "Electronics board", "Monochromator", "Stage motor", "Collimator", "Filter wheel", "Sample holder"), "Bruker", "D8 Venture"),
+    ("diffraction", "X-ray Diffractometer", ("X-ray tube", "Detector", "Goniometer", "High-voltage supply", "Sample stage", "Slits", "Beam stop", "Collimator", "Cooling unit", "Electronics", "Filter wheel", "Monochromator", "Stage motor", "Sample holder", "Chiller"), "Panalytical", "XPert3"),
+    ("diffraction", "Thin film XRD system", ("X-ray tube", "Detector", "Goniometer", "High voltage generator", "Sample stage", "Slit assembly", "Beam stop", "Monochromator", "Cooling unit", "Electronics board", "Collimator", "Stage motor", "Filter", "Chiller", "Sample holder"), "Rigaku", "SmartLab"),
+    ("diffraction", "SAXS system", ("X-ray tube", "Detector", "Beam stop", "Collimator", "Sample stage", "Cooling unit", "High voltage generator", "Electronics board", "Slit", "Monochromator", "Stage motor", "Filter", "Sample holder", "Chiller", "Optics bench"), "Anton Paar", "SAXSpoint"),
+    ("diffraction", "High-resolution XRD system", ("X-ray tube", "Detector", "Goniometer", "High voltage generator", "Sample stage", "Slit assembly", "Beam stop", "Monochromator", "Cooling unit", "Electronics board", "Collimator", "Stage motor", "Filter", "Chiller", "Sample holder"), "Panalytical", "XPert Pro"),
+    ("diffraction", "Glancing incidence XRD system", ("X-ray tube", "Detector", "Goniometer", "High voltage generator", "Sample stage", "Slit", "Beam stop", "Monochromator", "Cooling unit", "Electronics board", "Collimator", "Stage motor", "Filter", "Chiller", "Sample holder"), "Bruker", "D8 Discover"),
+    ("diffraction", "WAXS system", ("X-ray tube", "Detector", "Beam stop", "Collimator", "Sample stage", "Cooling unit", "High voltage generator", "Electronics board", "Slit", "Monochromator", "Stage motor", "Filter", "Sample holder", "Chiller", "Optics bench"), "Xenocs", "Xeuss"),
+    ("vacuum_cryogenics", "Turbo pump", ("Bearing", "Controller", "Seal", "Rotor", "Stator", "Foreline adapter", "Cooling fan", "Electronics board", "Inlet flange", "Outlet flange", "Oil mist filter", "Vibration damper", "Power supply", "Sensor", "Housing"), "Pfeiffer", "HiPace 80"),
+    ("vacuum_cryogenics", "Rotary vane pump", ("Vane", "Seal", "Rotor", "Stator", "Exhaust filter", "Inlet valve", "Outlet valve", "Oil mist filter", "Coupling", "Motor", "Bearing", "Housing", "Sight glass", "Gas ballast valve"), "Edwards", "RV12"),
+    ("vacuum_cryogenics", "Cryostat", ("Sample holder", "Heat exchanger", "Vacuum jacket", "Temperature sensor", "Heater", "Radiation shield", "Vacuum valve", "Transfer line", "Electronics controller", "Window", "O-ring seal", "Pump port", "Cold head", "Insulator", "Mounting flange"), "Oxford", "Optistat"),
+    ("vacuum_cryogenics", "Closed-cycle cryocooler", ("Cold head", "Compressor", "Flexible line", "Temperature sensor", "Heater", "Heat exchanger", "Vacuum jacket", "Electronics controller", "Seal", "Valve", "Filter", "Oil separator", "Motor", "Mounting flange", "Radiation shield"), "Sumitomo", "RDK-408"),
+    ("vacuum_cryogenics", "Helium compressor", ("Compressor", "Heat exchanger", "Filter", "Oil separator", "Valve", "Cooling fan", "Electronics board", "Pressure sensor", "Seal", "Coupling", "Motor", "Housing", "Sight glass", "Relief valve", "Transfer line"), "Sumitomo", "F-70"),
+    ("vacuum_cryogenics", "Vacuum chamber", ("Viewport", "Flange", "O-ring seal", "Valve", "Feedthrough", "Sample stage", "Heater", "Temperature sensor", "Pump port", "Window", "Mounting bracket", "Electronics port", "Shield", "Gasket", "Port cover"), "Hind High Vacuum", "VC-450"),
+    ("vacuum_cryogenics", "Ion pump", ("Anode", "Cathode", "Magnet", "Controller", "High voltage supply", "Inlet flange", "Electronics board", "Sensor", "Housing", "Insulator", "Feedthrough", "Seal", "Mounting flange", "Filter", "Power supply"), "Agilent", "VacIon"),
+    ("vacuum_cryogenics", "Diffusion pump", ("Boiler", "Jet assembly", "Cooling coil", "Inlet flange", "Outlet flange", "Heater", "Electronics board", "Baffle", "Valve", "Seal", "Housing", "Sight glass", "Sensor", "Mounting flange"), "Hind High Vacuum", "DP-300"),
+    ("precision", "Analytical balance", ("Calibration weight", "Draft shield", "Load cell", "Weighing pan", "Electronics board", "Display", "Power supply", "Leveling foot", "Sensor", "Housing", "Interface cable", "Anti-static kit", "Temperature sensor", "Keypad", "Mounting plate"), "Mettler", "XPR205"),
+    ("precision", "Refrigerated centrifuge", ("Compressor", "Lid lock", "Motor", "Rotor", "Electronics board", "Temperature sensor", "Cooling coil", "Bearing", "Seal", "Drive belt", "Display", "Power supply", "Speed sensor", "Housing", "Imbalance detector"), "Eppendorf", "5810 R"),
+    ("precision", "pH meter", ("pH electrode", "Reference electrode", "Electronics board", "Display", "Temperature sensor", "Power supply", "Cable", "Housing", "Keypad", "Interface port", "Battery", "Probe holder", "Sensor", "Mounting bracket"), "Eutech", "pH 700"),
+    ("precision", "Potentiostat", ("Working electrode", "Reference electrode", "Counter electrode", "Electronics board", "Current amplifier", "Voltage amplifier", "Display", "Power supply", "Cable", "Housing", "Interface port", "Temperature sensor", "Cell holder", "Sensor", "Mounting plate"), "Metrohm", "Autolab"),
+    ("precision", "Dynamic light scattering system", ("Laser", "Detector", "Correlator", "Sample cell", "Electronics board", "Optics bench", "Temperature controller", "Stage", "Filter", "Power supply", "Cooling system", "Sample holder", "Beam expander", "Photodiode", "Mounting flange"), "Malvern", "Zetasizer"),
+    ("precision", "Particle size analyzer", ("Laser", "Detector", "Optics bench", "Sample cell", "Electronics board", "Dispersion unit", "Pump", "Stage", "Filter", "Power supply", "Cooling fan", "Sample holder", "Beam expander", "Photodiode", "Mounting plate"), "Malvern", "Mastersizer"),
+    ("precision", "Conductivity meter", ("Conductivity probe", "Electronics board", "Display", "Temperature sensor", "Power supply", "Cable", "Housing", "Keypad", "Interface port", "Calibration cell", "Sensor", "Mounting bracket", "Battery", "Probe holder", "Connector"), "Eutech", "CON 700"),
+    ("precision", "Viscometer", ("Spindle", "Motor", "Electronics board", "Display", "Temperature sensor", "Power supply", "Bearing", "Housing", "Keypad", "Sample cup", "Sensor", "Mounting plate", "Coupling", "Speed sensor", "Interface port"), "Brookfield", "DV2T"),
+    ("other", "Laminar airflow cabinet", ("HEPA filter", "Pre-filter", "Blower", "Motor", "UV lamp", "Electronics board", "Control panel", "Pressure gauge", "Light", "Seal", "Housing", "Filter housing", "Speed controller", "Sensor", "Mounting frame"), "Labline", "LAF-4"),
+    ("other", "Autoclave", ("Heater", "Pressure sensor", "Temperature sensor", "Safety valve", "Door seal", "Electronics board", "Display", "Steam generator", "Valve", "Gauge", "Lid lock", "Housing", "Thermocouple", "Controller", "Drain valve"), "Equitron", "SLEFA"),
+    ("other", "BOD incubator", ("Compressor", "Heater", "Temperature sensor", "Fan", "Electronics board", "Display", "Door seal", "Thermostat", "Cooling coil", "Power supply", "Housing", "Light", "Controller", "Humidity sensor", "Mounting plate"), "Remi", "CI-10"),
+    ("other", "Probe sonicator", ("Probe tip", "Converter", "Generator", "Horn", "Electronics board", "Cable", "Cooling system", "Power supply", "Housing", "Amplitude control", "Sensor", "Mounting clamp", "Seal", "Display", "Interface port"), "Sonics", "Vibra-Cell"),
+    ("other", "Milli-Q water system", ("RO membrane", "Polishing cartridge", "UV lamp", "Final filter", "Pump", "Electronics board", "Conductivity sensor", "Display", "Valve", "Housing", "Pressure regulator", "Pre-filter", "Reservoir", "Sensor", "Mounting bracket"), "Merck", "Milli-Q IQ"),
+    ("other", "Rotary evaporator", ("Rotating flask", "Condenser", "Vacuum seal", "Motor", "Heating bath", "Electronics board", "Vacuum pump", "Receiving flask", "Temperature sensor", "Display", "Seal", "Housing", "Valve", "Coupling", "Controller"), "Buchi", "R-300"),
+    ("other", "Muffle furnace", ("Heating element", "Thermocouple", "Temperature controller", "Door seal", "Electronics board", "Display", "Insulation", "Power supply", "Housing", "Sensor", "Mounting plate", "Valve", "Gauge", "Fan", "Controller"), "Nabertherm", "LHT"),
+    ("other", "Glove box", ("Glove", "Vacuum pump", "Pressure sensor", "Gas purifier", "Electronics board", "Display", "Valve", "Seal", "Housing", "Transfer chamber", "Sensor", "Mounting flange", "Filter", "Controller", "Window"), "Jacomex", "GP Campus"),
+    ("other", "Lyophilizer", ("Vacuum pump", "Condenser", "Shelf", "Temperature sensor", "Electronics board", "Display", "Valve", "Seal", "Housing", "Controller", "Sensor", "Mounting plate", "Heater", "Gauge", "Door lock"), "Labconco", "FreeZone"),
+    ("other", "PCR thermal cycler", ("Heating block", "Peltier element", "Temperature sensor", "Lid heater", "Electronics board", "Display", "Power supply", "Fan", "Housing", "Controller", "Sensor", "Mounting plate", "Seal", "Cable", "Interface port"), "Bio-Rad", "T100"),
+    ("spectroscopy", "EPR spectrometer", ("Microwave bridge", "Resonator", "Magnet", "Detector", "Modulation coil", "Cryostat insert", "Sample tube", "Electronics board", "Power supply", "Temperature sensor", "Field controller", "Cavity", "Waveguide", "Cooling system", "Lock-in amplifier"), "Bruker", "EMXplus"),
+    ("spectroscopy", "LC-MS system", ("Column", "Detector", "Ion source", "Vacuum pump", "Electrospray needle", "Mass analyzer", "Roughing pump", "Transfer capillary", "Electronics board", "Solvent filter", "Degasser", "Autosampler needle", "Pressure sensor", "Ion gauge", "Source heater"), "Agilent", "6470"),
+    ("spectroscopy", "MALDI-TOF system", ("Laser", "Detector", "Sample plate", "Ion source", "Vacuum pump", "Reflectron", "Electronics board", "High voltage supply", "Delay line", "Cooling system", "Stage", "Optics bench", "Sample holder", "Power supply", "Sensor"), "Bruker", "Autoflex"),
+    ("spectroscopy", "CHN analyzer", ("Combustion tube", "Reduction tube", "Detector", "Autosampler", "Furnace", "Electronics board", "Oxygen supply valve", "Carrier gas regulator", "Sample boat", "Thermocouple", "Balance", "Cooling system", "Filter", "Power supply", "Housing"), "Elementar", "Vario EL"),
+    ("microscopy", "Optical profilometer", ("Laser", "Detector", "Objective", "Stage", "Interferometer", "Electronics board", "Optics bench", "Sample holder", "Focus motor", "Camera", "Filter", "Power supply", "Cooling fan", "Mounting plate", "Sensor"), "Bruker", "ContourGT"),
+    ("vacuum_cryogenics", "Scroll pump", ("Scroll tip", "Seal", "Motor", "Bearing", "Inlet valve", "Outlet valve", "Electronics board", "Cooling fan", "Housing", "Coupling", "Filter", "Sensor", "Power supply", "Mounting flange", "Oil-free chamber"), "Edwards", "nXDS15"),
+    ("precision", "TGA system", ("Furnace", "Balance", "Thermocouple", "Sample pan", "Electronics board", "Temperature controller", "Gas flow controller", "Heater", "Display", "Power supply", "Cooling system", "Housing", "Sensor", "Sample holder", "Purge line"), "TA Instruments", "Q500"),
+    ("precision", "DSC system", ("Furnace", "Sample pan", "Reference pan", "Thermocouple", "Electronics board", "Temperature controller", "Cooling system", "Heater", "Display", "Power supply", "Housing", "Sensor", "Lid", "Seal", "Gas flow controller"), "TA Instruments", "Q2000"),
+    ("precision", "Rheometer", ("Spindle", "Motor", "Temperature controller", "Electronics board", "Bearing", "Display", "Power supply", "Sample cup", "Sensor", "Housing", "Coupling", "Speed sensor", "Cooling system", "Mounting plate", "Interface port"), "Anton Paar", "MCR 302"),
+    ("precision", "Surface area analyzer", ("Sample tube", "Vacuum pump", "Pressure sensor", "Electronics board", "Degasser", "Temperature controller", "Valve", "Display", "Housing", "Sensor", "Cooling system", "Sample holder", "Power supply", "Mounting flange", "Gas regulator"), "Micromeritics", "ASAP 2020"),
+    ("other", "CO2 incubator", ("CO2 sensor", "Temperature sensor", "Heater", "Fan", "Electronics board", "Display", "Door seal", "Humidity sensor", "Gas regulator", "Power supply", "Housing", "Controller", "Water pan", "Alarm", "Mounting plate"), "Thermo", "Heracell"),
+    ("other", "Shaker incubator", ("Motor", "Temperature sensor", "Heater", "Fan", "Electronics board", "Display", "Platform", "Door seal", "Speed controller", "Power supply", "Housing", "Controller", "Sensor", "Mounting plate", "Cooling system"), "Eppendorf", "Innova 44"),
+    ("other", "Thermal evaporator", ("Evaporation source", "Substrate holder", "Vacuum pump", "Thickness monitor", "Electronics board", "Heater", "Power supply", "Shutter", "Cooling system", "Housing", "Sensor", "Stage", "Valve", "Mounting flange", "Controller"), "Hind High Vacuum", "TE-300"),
+    ("other", "Spin coater", ("Chuck", "Motor", "Electronics board", "Display", "Speed controller", "Vacuum pump", "Housing", "Power supply", "Sensor", "Lid", "Seal", "Mounting plate", "Controller", "Interface port", "Bearing"), "Apex", "NXG"),
+    ("other", "Hot air oven", ("Heater", "Temperature sensor", "Fan", "Electronics board", "Display", "Door seal", "Thermostat", "Power supply", "Housing", "Controller", "Sensor", "Mounting plate", "Insulation", "Timer", "Gauge"), "Labline", "HO-45"),
+    ("other", "Fume hood", ("Blower", "Motor", "Sash", "Filter", "Electronics board", "Airflow sensor", "Light", "Power supply", "Housing", "Controller", "Seal", "Mounting frame", "Alarm", "Damper", "Exhaust duct"), "Labline", "FH-6"),
+    ("other", "Fermentor", ("Agitator", "Temperature sensor", "pH sensor", "DO sensor", "Heater", "Electronics board", "Display", "Valve", "Pump", "Housing", "Controller", "Seal", "Cooling jacket", "Power supply", "Sample port"), "Scigenics", "BioSpin"),
 )
 
 SAMPLE_PRICE = {
@@ -66,7 +134,66 @@ def _fold(value: str) -> str:
     return " ".join((value or "").lower().split())
 
 
+def _merge_catalog_model(db: Session, source: CatalogModel, target: CatalogModel) -> None:
+    for equipment in db.scalars(select(Equipment).where(Equipment.catalog_model_id == source.id)).all():
+        equipment.catalog_model_id = target.id
+    target_parts = {
+        part.part_key: part
+        for part in db.scalars(select(CatalogPart).where(CatalogPart.catalog_model_id == target.id)).all()
+    }
+    for part in list(db.scalars(select(CatalogPart).where(CatalogPart.catalog_model_id == source.id)).all()):
+        existing = target_parts.get(part.part_key)
+        if existing is None:
+            part.catalog_model_id = target.id
+            target_parts[part.part_key] = part
+            continue
+        for row in db.scalars(select(EquipmentPart).where(EquipmentPart.catalog_part_id == part.id)).all():
+            row.catalog_part_id = existing.id
+        for row in db.scalars(select(PartNeed).where(PartNeed.catalog_part_id == part.id)).all():
+            row.catalog_part_id = existing.id
+        db.delete(part)
+    db.flush()
+    db.delete(source)
+    db.flush()
+
+
+def repair_catalog_keys(db: Session) -> None:
+    """Old per-letter suggestions stored a typed fragment as the catalog key."""
+    models = list(db.scalars(select(CatalogModel).order_by(CatalogModel.id)).all())
+    by_pair = {(row.category_id, row.name_key): row for row in models}
+    for model in models:
+        expected = _fold(model.name)[:160]
+        if not expected or model.name_key == expected:
+            continue
+        canonical = by_pair.get((model.category_id, expected))
+        if canonical is None or canonical.id == model.id:
+            old_key = model.name_key
+            model.name_key = expected
+            by_pair.pop((model.category_id, old_key), None)
+            by_pair[(model.category_id, expected)] = model
+            continue
+        _merge_catalog_model(db, model, canonical)
+        by_pair.pop((model.category_id, model.name_key), None)
+    db.flush()
+    decisions = list(db.scalars(select(CatalogDecision).order_by(CatalogDecision.id)).all())
+    by_decision = {(row.category_id, row.name_key): row for row in decisions}
+    for row in decisions:
+        expected = _fold(row.name)[:160]
+        if not expected or row.name_key == expected:
+            continue
+        other = by_decision.get((row.category_id, expected))
+        if other is None:
+            old_key = row.name_key
+            row.name_key = expected
+            by_decision.pop((row.category_id, old_key), None)
+            by_decision[(row.category_id, expected)] = row
+        else:
+            db.delete(row)
+    db.flush()
+
+
 def seed_catalog(db: Session) -> None:
+    repair_catalog_keys(db)
     by_code = {row.code: row for row in db.scalars(select(Category)).all()}
     for code, name, parts, _brand, _model in CATALOG:
         category = by_code.get(code)
@@ -87,6 +214,46 @@ def seed_catalog(db: Session) -> None:
                 continue
             db.add(CatalogPart(catalog_model_id=model.id, part_name=part_name, part_key=part_key))
             have.add(part_key)
+        decided = db.scalar(
+            select(CatalogDecision).where(
+                CatalogDecision.category_id == category.id,
+                CatalogDecision.name_key == key,
+            )
+        )
+        if decided is None:
+            db.add(
+                CatalogDecision(
+                    category_id=category.id,
+                    name=name,
+                    name_key=key,
+                    allowed=True,
+                    reason="Seeded catalog instrument.",
+                )
+            )
+    db.flush()
+    refused = {
+        (item.category_id, _fold(item.equipment_name))
+        for item in db.scalars(select(Equipment).where(Equipment.review_status == "refused")).all()
+    }
+    for model in db.scalars(select(CatalogModel)).all():
+        decided = db.scalar(
+            select(CatalogDecision).where(
+                CatalogDecision.category_id == model.category_id,
+                CatalogDecision.name_key == model.name_key,
+            )
+        )
+        if decided is not None:
+            continue
+        blocked = (model.category_id, model.name_key) in refused
+        db.add(
+            CatalogDecision(
+                category_id=model.category_id,
+                name=model.name,
+                name_key=model.name_key,
+                allowed=not blocked,
+                reason="This equipment is not listed on this portal." if blocked else "Already in the catalog.",
+            )
+        )
     db.commit()
 
 

@@ -1,16 +1,27 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.accounts import accept_invite, authenticate, bootstrap_institute, register_institute, revoke_token, start_session
+from app.accounts import (
+    accept_invite,
+    authenticate,
+    bootstrap_institute,
+    check_password_rules,
+    normalize_email,
+    register_institute,
+    revoke_token,
+    set_password,
+    start_session,
+)
 from app.config import get_settings
 from app.db import get_db
 from app.deps import client_ip, current_actor, presented_token
 from app.limiter import limiter
-from app.logic import load_actor
+from app.logic import RuleError, load_actor
 from app.models import User
-from app.schemas import AcceptInviteIn, BootstrapIn, DevLoginIn, LoginIn, RegisterIn
-from app.security import CSRF_HEADER, CSRF_VALUE, attach_session_cookie, clear_session_cookie, token_matches
+from app.otp import channels, check_code, send_code
+from app.schemas import AcceptInviteIn, BootstrapIn, DevLoginIn, ForgotIn, LoginIn, OtpVerifyIn, RegisterIn, ResetIn
+from app.security import CSRF_HEADER, CSRF_VALUE, attach_session_cookie, clear_session_cookie, hash_password, token_matches
 from app.seed import BENCH_EMAILS, bench_groups
 
 router = APIRouter()
@@ -26,9 +37,9 @@ def _limited(request: Request, key: str, limit: int, window: int) -> None:
     )
 
 
-def _open_session(response: Response, db: Session, user) -> dict:
-    raw = start_session(db, user)
-    attach_session_cookie(response, raw)
+def _open_session(response: Response, db: Session, user, remember: bool = False) -> dict:
+    raw = start_session(db, user, remember=remember)
+    attach_session_cookie(response, raw, remember=remember)
     return {"actor": load_actor(db, user.id), "auth": "session"}
 
 
@@ -36,6 +47,36 @@ def _development_only() -> None:
     settings = get_settings()
     if settings.app_env == "production" or not settings.seed_demo:
         raise HTTPException(status_code=404, detail="Not available.")
+
+
+def _send_enabled(db: Session, *, purpose: str, email: str, phone: str, payload: dict) -> dict:
+    available = channels()
+    sent = []
+    if available["email"]:
+        send_code(db, purpose=purpose, channel="email", destination=email, payload=payload)
+        sent.append("email")
+    if available["phone"]:
+        if not phone:
+            raise RuleError("invalid", "Enter the phone number for the code.")
+        send_code(db, purpose=purpose, channel="phone", destination=phone, payload=payload)
+        sent.append("phone")
+    return {"pending": True, "channels": sent, "email": email, "phone": phone, "remember": bool(payload.get("remember"))}
+
+
+def _require_codes(db: Session, *, purpose: str, email: str, phone: str, codes: dict) -> dict:
+    available = channels()
+    payload = {}
+    if available["email"]:
+        payload = check_code(db, purpose=purpose, channel="email", destination=email, code=codes.get("email") or "")
+    if available["phone"]:
+        payload = check_code(db, purpose=purpose, channel="phone", destination=phone, code=codes.get("phone") or "") or payload
+    return payload
+
+
+@router.get("/api/auth/channels")
+def auth_channels():
+    available = channels()
+    return {"email": available["email"], "phone": available["phone"], "forgot": available["any"]}
 
 
 @router.get("/api/dev/bench")
@@ -60,7 +101,25 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
     settings = get_settings()
     _limited(request, "login", settings.login_limit, settings.login_window_seconds)
     user = authenticate(db, body.email, body.password)
-    return _open_session(response, db, user)
+    if channels()["any"]:
+        return _send_enabled(
+            db,
+            purpose="login",
+            email=user.email,
+            phone=user.phone,
+            payload={"user_id": user.id, "remember": body.remember},
+        )
+    return _open_session(response, db, user, remember=body.remember)
+
+
+@router.post("/api/auth/login/verify")
+def login_verify(body: OtpVerifyIn, request: Request, response: Response, db: Session = Depends(get_db)):
+    _limited(request, "login", get_settings().login_limit, get_settings().login_window_seconds)
+    payload = _require_codes(db, purpose="login", email=body.email, phone=body.phone, codes=body.codes)
+    user = db.get(User, int(payload.get("user_id") or 0))
+    if user is None or not user.is_active:
+        raise HTTPException(status_code=401, detail="Sign in again.")
+    return _open_session(response, db, user, remember=bool(payload.get("remember") or body.remember))
 
 
 @router.post("/api/auth/logout")
@@ -76,13 +135,85 @@ def logout(request: Request, response: Response, db: Session = Depends(get_db)):
 @router.post("/api/auth/register")
 def register(body: RegisterIn, request: Request, response: Response, db: Session = Depends(get_db)):
     _limited(request, "register", 8, 3600)
+    if channels()["any"]:
+        check_password_rules(body.password)
+        email = normalize_email(body.email)
+        payload = {
+            "institute_name": body.institute_name,
+            "email": email,
+            "password_hash": hash_password(body.password),
+            "address": body.address,
+            "city": body.city,
+            "state": body.state,
+            "display_name": body.display_name,
+            "position": body.position,
+            "phone": body.phone,
+        }
+        return _send_enabled(db, purpose="register", email=email, phone=body.phone, payload=payload)
     user = register_institute(
         db,
         institute_name=body.institute_name,
         email=body.email,
         password=body.password,
+        address=body.address,
+        city=body.city,
+        state=body.state,
+        display_name=body.display_name,
+        position=body.position,
+        phone=body.phone,
     )
     return _open_session(response, db, user)
+
+
+@router.post("/api/auth/register/verify")
+def register_verify(body: OtpVerifyIn, request: Request, response: Response, db: Session = Depends(get_db)):
+    _limited(request, "register", 8, 3600)
+    payload = _require_codes(db, purpose="register", email=body.email, phone=body.phone, codes=body.codes)
+    user = bootstrap_institute(
+        db,
+        institute_name=str(payload.get("institute_name") or ""),
+        email=str(payload.get("email") or body.email),
+        display_name=str(payload.get("display_name") or ""),
+        phone=str(payload.get("phone") or body.phone),
+        password=body.password or "unused-password-1",
+        address=str(payload.get("address") or ""),
+        city=str(payload.get("city") or ""),
+        state=str(payload.get("state") or ""),
+        position=str(payload.get("position") or ""),
+    )
+    if payload.get("password_hash"):
+        user.password_hash = str(payload["password_hash"])
+    return _open_session(response, db, user)
+
+
+@router.post("/api/auth/forgot")
+def forgot(body: ForgotIn, request: Request, db: Session = Depends(get_db)):
+    _limited(request, "forgot", 8, 3600)
+    if not channels()["any"]:
+        raise HTTPException(status_code=404, detail="Not available.")
+    email = normalize_email(body.email)
+    user = db.scalar(select(User).where(func.lower(User.email) == email))
+    if user is None:
+        return {"pending": True, "channels": []}
+    channel = body.channel if body.channel in {"email", "phone"} else "email"
+    destination = user.email if channel == "email" else user.phone
+    send_code(db, purpose="reset", channel=channel, destination=destination, payload={"user_id": user.id})
+    return {"pending": True, "channels": [channel]}
+
+
+@router.post("/api/auth/reset")
+def reset(body: ResetIn, request: Request, db: Session = Depends(get_db)):
+    _limited(request, "reset", 8, 3600)
+    if not channels()["any"]:
+        raise HTTPException(status_code=404, detail="Not available.")
+    email = normalize_email(body.email)
+    user = db.scalar(select(User).where(func.lower(User.email) == email))
+    if user is None:
+        raise RuleError("invalid", "That code does not match.")
+    destination = user.email if body.channel != "phone" else user.phone
+    check_code(db, purpose="reset", channel="phone" if body.channel == "phone" else "email", destination=destination, code=body.code)
+    set_password(db, user, body.password)
+    return {"ok": True}
 
 
 @router.post("/api/auth/bootstrap")

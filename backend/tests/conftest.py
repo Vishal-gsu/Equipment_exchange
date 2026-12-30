@@ -8,6 +8,10 @@ os.environ["SEED_DEMO"] = "true"
 os.environ["AUTO_MIGRATE"] = "false"
 os.environ["LOGIN_LIMIT"] = "100"
 os.environ["HIERARCHY"] = "true"
+os.environ["SMTP_HOST"] = ""
+os.environ["SMTP_FROM"] = ""
+os.environ["OTP_EMAIL"] = "false"
+os.environ["OTP_PHONE"] = "false"
 
 import pytest
 from fastapi.testclient import TestClient
@@ -26,3 +30,13 @@ def _clear_session(client):
     client.cookies.clear()
     yield
     client.cookies.clear()
+
+
+@pytest.fixture(autouse=True)
+def _allow_listings(monkeypatch, request):
+    if request.node.get_closest_marker("real_review"):
+        return
+    monkeypatch.setattr(
+        "app.review.review_listing",
+        lambda **kwargs: {"verdict": "allow", "reason": "Allowed for this test."},
+    )

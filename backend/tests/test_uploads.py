@@ -49,6 +49,15 @@ def test_rejects_a_file_that_is_not_an_image(client):
     assert shown.content.startswith(b"\x89PNG")
     hidden = client.get(f"/api/files/{saved.json()['id']}")
     assert hidden.status_code == 404
+    huge = b"\x89PNG\r\n\x1a\n" + (b"\x00" * 4_000_000)
+    oversized = client.post(
+        f"/api/equipment/{created.json()['id']}/files",
+        headers=dev(client, "lata@northshore.example"),
+        data={"kind": "image"},
+        files={"upload": ("huge.png", huge, "image/png")},
+    )
+    assert oversized.status_code == 400
+    assert "4 MB" in oversized.json()["detail"]
 
 
 def test_stored_names_cannot_leave_the_folder(tmp_path):

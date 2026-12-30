@@ -2,10 +2,14 @@
 
 import { useEffect, useState } from "react";
 import { IconEmpty } from "../../components/BrandSvg";
+import { DirectoryPager } from "../../components/DirectoryCards";
 import { api, fileUrl } from "../../lib/api";
+
+const PAGE_SIZE = 9;
 
 export default function ApprovalsPage() {
   const [rows, setRows] = useState(null);
+  const [page, setPage] = useState(1);
   const [notes, setNotes] = useState({});
   const [error, setError] = useState("");
 
@@ -39,8 +43,9 @@ export default function ApprovalsPage() {
           <p className="gate-quiet">Nothing is waiting.</p>
         </div>
       ) : (
+        <>
         <div className="gate-cards">
-          {rows.map((row) => (
+          {rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map((row) => (
             <article key={row.id} className="gate-card">
               {row.image_id && <img className="gate-shot" src={fileUrl(row.image_id)} alt={row.equipment_name} />}
               <p className="gate-kicker">{row.code} · {row.label}</p>
@@ -53,6 +58,19 @@ export default function ApprovalsPage() {
                 <p className="gate-notice">
                   Their contact: {row.contact.map((person) => `${person.display_name} · ${person.email} · ${person.phone}`).join("; ")}
                 </p>
+              )}
+              {row.can_hand_over && (
+                <div className="gate-row-actions">
+                  <button className="gate-solid" type="button" onClick={async () => {
+                    setError("");
+                    try {
+                      await api(`/api/inquiries/${row.id}/handover`, { method: "POST" });
+                      load();
+                    } catch (reason) {
+                      setError(reason.message);
+                    }
+                  }}>Part handed over</button>
+                </div>
               )}
               {row.can_decide && (
                 <div className="gate-row-actions">
@@ -73,6 +91,8 @@ export default function ApprovalsPage() {
             </article>
           ))}
         </div>
+        <DirectoryPager page={page} total={rows.length} pageSize={PAGE_SIZE} onPage={setPage} />
+        </>
       )}
     </>
   );

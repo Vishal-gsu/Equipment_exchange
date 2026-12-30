@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from app.mail import deliver_unsent, mail_configured
 from app.models import (
     AuditLog,
+    CatalogDecision,
     CatalogModel,
     CatalogPart,
     Category,
@@ -145,12 +146,22 @@ def load_actor(db: Session, user_id: int) -> dict | None:
         "display_name": user.display_name,
         "email": user.email,
         "phone": user.phone,
+        "position": user.position,
+        "city": institute.city if institute else "",
         "entity": user.entity,
         "roles": unique,
         "can_review": is_manager(unique),
         "can_people": is_manager(unique) if hierarchy_on() else "IN" in unique,
+        "can_operate": _is_operator(user),
         "hierarchy": hierarchy_on(),
     }
+
+
+def _is_operator(user: User) -> bool:
+    from app.config import get_settings
+
+    address = (get_settings().admin_email or "").strip().lower()
+    return bool(address) and user.email.lower() == address
 
 
 def require_role(actor: dict | None) -> dict:
@@ -292,30 +303,104 @@ def _clean_parts(parts: list[dict]) -> list[dict]:
         offered = part.get("offered", True)
         if not isinstance(offered, bool):
             offered = str(offered).strip().lower() in {"1", "true", "yes", "on"}
+        kind = str(part.get("offer_kind") or "").strip().lower()
+        if offered and not kind:
+            kind = "sell"
+        if kind not in {"", "sell", "donate"}:
+            raise RuleError("invalid", "Choose sell or donate.")
+        if kind:
+            offered = True
+        if offered and condition != "working":
+            raise RuleError("invalid", "Only a working part can be sold or donated.")
+        price = None if kind == "donate" else _money(part.get("price_inr"), offered)
         cleaned.append(
             {
                 "part_name": name[:120],
                 "condition_code": condition,
                 "offered": offered,
-                "price_inr": _money(part.get("price_inr"), offered),
+                "offer_kind": kind if offered else "",
+                "price_inr": price,
                 "catalog_part_id": _optional_id(part.get("catalog_part_id")),
             }
         )
     return cleaned
 
 
-def _bind_model(db: Session, category_id: int, name: str, catalog_model_id: int | None) -> CatalogModel:
+def _decision(db: Session, category_id: int, name: str) -> CatalogDecision | None:
+    key = fold_match(name)
+    if not key:
+        return None
+    return db.scalar(
+        select(CatalogDecision).where(
+            CatalogDecision.category_id == category_id,
+            CatalogDecision.name_key == key,
+        )
+    )
+
+
+def _store_decision(db: Session, category_id: int, name: str, allowed: bool, reason: str) -> CatalogDecision:
+    key = fold_match(name)[:160]
+    row = _decision(db, category_id, name)
+    if row is None:
+        row = CatalogDecision(
+            category_id=category_id,
+            name=name[:160],
+            name_key=key,
+            allowed=allowed,
+            reason=(reason or "")[:400],
+        )
+        db.add(row)
+    else:
+        row.allowed = allowed
+        row.reason = (reason or "")[:400]
+        row.name = name[:160]
+    db.flush()
+    return row
+
+
+def _require_wanted(db: Session, category_id: int, name: str) -> None:
+    row = _decision(db, category_id, name)
+    if row is not None and not row.allowed:
+        raise RuleError("invalid", row.reason or "This equipment is not listed on this portal.")
+
+
+def _already_wanted(db: Session, category_id: int, name: str, catalog_model_id: int | None) -> bool:
+    decided = _decision(db, category_id, name)
+    if decided is not None:
+        return decided.allowed
+    if catalog_model_id:
+        row = db.get(CatalogModel, catalog_model_id)
+        if row is not None and row.category_id == category_id:
+            decided = _decision(db, row.category_id, row.name)
+            if decided is not None:
+                return decided.allowed
+    return False
+
+
+def _known_model(db: Session, category_id: int, name: str, catalog_model_id: int | None) -> CatalogModel | None:
     if catalog_model_id:
         row = db.get(CatalogModel, catalog_model_id)
         if row is None or row.category_id != category_id:
             raise RuleError("invalid", "Choose an instrument from this category.")
         return row
     key = fold_match(name)
+    if not key:
+        return None
     row = db.scalar(
         select(CatalogModel).where(CatalogModel.category_id == category_id, CatalogModel.name_key == key)
     )
+    if row is not None and fold_match(row.name) != key:
+        return None
+    return row
+
+
+def _bind_model(db: Session, category_id: int, name: str, catalog_model_id: int | None) -> CatalogModel:
+    _require_wanted(db, category_id, name)
+    row = _known_model(db, category_id, name, catalog_model_id)
     if row is not None:
+        _require_wanted(db, category_id, row.name)
         return row
+    key = fold_match(name)
     row = CatalogModel(category_id=category_id, name=name[:160], name_key=key[:160])
     db.add(row)
     db.flush()
@@ -354,6 +439,7 @@ def _replace_parts(db: Session, equipment: Equipment, parts: list[dict]) -> None
                 catalog_part_id=catalog_part.id if catalog_part else None,
                 condition_code=part["condition_code"],
                 offered=part["offered"],
+                offer_kind=part.get("offer_kind") or "",
                 price_inr=part["price_inr"],
             )
         )
@@ -366,10 +452,19 @@ def _validate_equipment(payload: dict) -> dict:
     serial = (payload.get("serial_number") or "").strip()
     if not name or not brand or not model or not serial:
         raise RuleError("invalid", "Equipment name, manufacturer, model, and serial number are needed.")
+    reason = (payload.get("listing_reason") or "").strip()
     operational = payload.get("operational_status") or ""
     working = payload.get("working_condition") or ""
+    if reason == "down":
+        operational, working = "down", "not_working"
+    elif reason == "runs_failed":
+        operational, working = "operational", "partially_working"
+    elif reason == "retired":
+        operational, working = "condemned", "not_working"
+    elif reason == "down_parts":
+        operational, working = "down", "partially_working"
     if operational not in OPERATIONAL or working not in WORKING:
-        raise RuleError("invalid", "Choose a working condition and whether the instrument is down, condemned, or operational.")
+        raise RuleError("invalid", "Say why this instrument needs a part, or why these parts are available.")
     category_id = int(payload.get("category_id") or 0)
     if category_id < 1:
         raise RuleError("invalid", "Choose a category.")
@@ -408,6 +503,7 @@ def create_equipment(db: Session, actor: dict, payload: dict) -> Equipment:
     status = "approved" if is_manager(actor["roles"]) else "draft"
     now = utcnow()
     parts = data.pop("parts")
+    wanted = _already_wanted(db, data["category_id"], data["equipment_name"], _optional_id(payload.get("catalog_model_id")))
     model = _bind_model(db, data["category_id"], data["equipment_name"], _optional_id(payload.get("catalog_model_id")))
     data["catalog_model_id"] = model.id
     data["equipment_name"] = model.name
@@ -424,8 +520,10 @@ def create_equipment(db: Session, actor: dict, payload: dict) -> Equipment:
     db.add(row)
     db.flush()
     _replace_parts(db, row, parts)
-    audit(db, actor, "equipment.create", "equipment", row.id, {"publication_status": status})
-    if status == "draft":
+    if status == "approved":
+        _admit_for_directory(db, actor, row, wanted)
+    audit(db, actor, "equipment.create", "equipment", row.id, {"publication_status": row.publication_status})
+    if row.publication_status == "draft":
         _notify(
             db,
             _manager_ids(db, actor["institution_id"]),
@@ -435,8 +533,8 @@ def create_equipment(db: Session, actor: dict, payload: dict) -> Equipment:
             href="/profile#equipment",
             except_user_id=actor["user_id"],
         )
-    announce_listing(db, row)
-    if status == "approved":
+    if row.publication_status == "approved" and row.review_status == "allowed":
+        announce_listing(db, row)
         _notify_listing_result(db, actor, row, listing_report(db, row))
     return row
 
@@ -452,6 +550,7 @@ def update_equipment(db: Session, actor: dict, equipment_id: int, payload: dict)
     if _serial_taken(db, actor["institution_id"], data["serial_number"], row.id):
         raise RuleError("serial", "That serial is already registered for your institution.")
     parts = data.pop("parts")
+    wanted = _already_wanted(db, data["category_id"], data["equipment_name"], _optional_id(payload.get("catalog_model_id")))
     model = _bind_model(db, data["category_id"], data["equipment_name"], _optional_id(payload.get("catalog_model_id")))
     data["catalog_model_id"] = model.id
     data["equipment_name"] = model.name
@@ -460,6 +559,11 @@ def update_equipment(db: Session, actor: dict, equipment_id: int, payload: dict)
     row.updated_at = utcnow()
     _replace_parts(db, row, parts)
     audit(db, actor, "equipment.update", "equipment", row.id, {})
+    if row.offered and row.publication_status == "draft" and is_manager(actor["roles"]):
+        row.publication_status = "approved"
+        row.reviewed_by = actor["user_id"]
+        row.reviewed_at = utcnow()
+        _admit_for_directory(db, actor, row, wanted)
     announce_listing(db, row)
     return row
 
@@ -473,11 +577,81 @@ def _change_publication(db: Session, actor: dict, equipment_id: int, source: str
     row.publication_status = target
     row.reviewed_by = actor["user_id"]
     row.reviewed_at = utcnow()
-    audit(db, actor, action, "equipment", row.id, {})
     if target == "approved":
+        wanted = _already_wanted(db, row.category_id, row.equipment_name, row.catalog_model_id)
+        _admit_for_directory(db, actor, row, wanted)
+    audit(db, actor, action, "equipment", row.id, {"review_status": row.review_status})
+    if row.publication_status == "approved" and row.review_status == "allowed":
         announce_listing(db, row)
         _notify_listing_result(db, actor, row, listing_report(db, row))
     return row
+
+
+def _listed(row: Equipment) -> bool:
+    return row.publication_status == "approved" and row.offered and row.review_status == "allowed"
+
+
+def _admit_for_directory(db: Session, actor: dict | None, row: Equipment, wanted: bool) -> None:
+    _require_wanted(db, row.category_id, row.equipment_name)
+    if wanted:
+        row.review_status = "allowed"
+        row.review_note = ""
+        row.publication_status = "approved"
+        _store_decision(db, row.category_id, row.equipment_name, True, "Already in the catalog.")
+        return
+    _review_for_directory(db, actor, row)
+
+
+def _review_for_directory(db: Session, actor: dict | None, row: Equipment) -> None:
+    from app.review import review_listing
+
+    category = db.get(Category, row.category_id)
+    parts = [part["part_name"] for part in _parts(db, row.id)]
+    photo = _latest_file(db, row.id, "image") is not None
+    result = review_listing(
+        category=category.name if category else "",
+        name=row.equipment_name,
+        brand=row.original_brand,
+        model=row.original_model,
+        parts=parts,
+        photo=photo,
+    )
+    verdict = result["verdict"]
+    row.review_note = result.get("reason") or ""
+    if verdict == "allow":
+        row.review_status = "allowed"
+        row.publication_status = "approved"
+        _store_decision(db, row.category_id, row.equipment_name, True, row.review_note or "Allowed for the directory.")
+        return
+    row.publication_status = "draft"
+    row.review_status = {"pending": "pending", "hold": "held", "refuse": "refused"}.get(verdict, "held")
+    if row.review_status == "refused":
+        _store_decision(db, row.category_id, row.equipment_name, False, row.review_note or "This equipment is not listed on this portal.")
+    if actor is not None:
+        title = {
+            "refused": "This listing was not added to the directory",
+            "pending": "This listing is waiting for review",
+        }.get(row.review_status, "This listing was held back from the directory")
+        _notify(
+            db,
+            [row.custodian_user_id, *_manager_ids(db, row.institution_id)],
+            kind="listing_review",
+            title=title,
+            body=row.review_note or row.equipment_name,
+            href="/profile#equipment",
+        )
+        from app.mail import listing_review_copy, public_link, queue_mail
+
+        user = db.get(User, row.custodian_user_id)
+        if user and user.email:
+            subject, text, html = listing_review_copy(
+                verdict=row.review_status,
+                instrument=row.equipment_name,
+                parts=", ".join(parts) or "the listed parts",
+                reason=row.review_note,
+                link=public_link("/profile"),
+            )
+            queue_mail(db, user_id=user.id, to_address=user.email, subject=subject, text=text, html=html)
 
 
 def publish_equipment(db: Session, actor: dict, equipment_id: int) -> Equipment:
@@ -508,6 +682,7 @@ def _parts(db: Session, equipment_id: int) -> list[dict]:
             "part_name": row.part_name,
             "condition_code": row.condition_code,
             "offered": row.offered,
+            "offer_kind": row.offer_kind,
             "catalog_part_id": row.catalog_part_id,
             "price_inr": _price_out(row.price_inr),
         }
@@ -531,6 +706,8 @@ def equipment_card(db: Session, row: Equipment, *, include_serial: bool) -> dict
         "operational_status": row.operational_status,
         "working_condition": row.working_condition,
         "publication_status": row.publication_status,
+        "review_status": row.review_status,
+        "review_note": row.review_note,
         "category_id": row.category_id,
         "category_name": category.name if category else "",
         "local_asset_number": row.local_asset_number,
@@ -559,7 +736,12 @@ def list_own_equipment(db: Session, actor: dict) -> dict:
     for row in rows:
         card = equipment_card(db, row, include_serial=True)
         card["can_offer"] = not row.offered
-        card["can_publish"] = is_manager(actor["roles"]) and row.offered and row.publication_status == "draft"
+        card["can_publish"] = (
+            is_manager(actor["roles"])
+            and row.offered
+            and row.publication_status == "draft"
+            and row.review_status == "pending"
+        )
         card["can_withdraw"] = is_manager(actor["roles"]) and row.offered and row.publication_status == "approved"
         card["can_restore"] = is_manager(actor["roles"]) and row.offered and row.publication_status == "rejected"
         if not row.offered:
@@ -576,7 +758,12 @@ def own_equipment(db: Session, actor: dict, equipment_id: int) -> dict:
         raise RuleError("missing", "That equipment is not at your institute.")
     card = equipment_card(db, row, include_serial=True)
     card["can_offer"] = not row.offered
-    card["can_publish"] = is_manager(actor["roles"]) and row.offered and row.publication_status == "draft"
+    card["can_publish"] = (
+        is_manager(actor["roles"])
+        and row.offered
+        and row.publication_status == "draft"
+        and row.review_status == "pending"
+    )
     card["can_withdraw"] = is_manager(actor["roles"]) and row.offered and row.publication_status == "approved"
     card["can_restore"] = is_manager(actor["roles"]) and row.offered and row.publication_status == "rejected"
     return card
@@ -586,6 +773,7 @@ def directory(db: Session, actor: dict, query: str = "", category_id: int = 0) -
     require_role(actor)
     stmt = select(Equipment).where(
         Equipment.publication_status == "approved",
+        Equipment.review_status == "allowed",
         Equipment.offered.is_(True),
         Equipment.institution_id != actor["institution_id"],
     )
@@ -606,7 +794,7 @@ def directory(db: Session, actor: dict, query: str = "", category_id: int = 0) -
 def directory_one(db: Session, actor: dict, equipment_id: int) -> dict:
     require_role(actor)
     row = db.get(Equipment, equipment_id)
-    if row is None or row.publication_status != "approved" or not row.offered or row.institution_id == actor["institution_id"]:
+    if row is None or not _listed(row) or row.institution_id == actor["institution_id"]:
         raise RuleError("missing", "That listing is not in the directory.")
     card = equipment_card(db, row, include_serial=False)
     card["my_equipment"] = [
@@ -626,19 +814,37 @@ def directory_one(db: Session, actor: dict, equipment_id: int) -> dict:
     return card
 
 
-def create_inquiry(db: Session, actor: dict, equipment_id: int, own_equipment_id: int, spare: str, note: str) -> Inquiry:
+def create_inquiry(db: Session, actor: dict, equipment_id: int, own_equipment_id: int, spare: str, note: str, need_id: int | None = None) -> Inquiry:
     require_role(actor)
     spare = spare.strip()
     note = note.strip()
     if not spare or not note:
         raise RuleError("invalid", "Name the spare and say which instrument of yours needs it.")
     target = db.get(Equipment, equipment_id)
-    if target is None or target.publication_status != "approved" or target.institution_id == actor["institution_id"]:
+    if target is None or not _listed(target) or target.institution_id == actor["institution_id"]:
         raise RuleError("missing", "That listing is not open for a request.")
     own = db.get(Equipment, own_equipment_id)
     held_here = own is not None and own.institution_id == actor["institution_id"] and (own.publication_status == "approved" or not own.offered)
     if not held_here:
         raise RuleError("missing", "Choose one of your instruments that is already in the directory, or the one you recorded for this part.")
+    need = db.get(PartNeed, need_id) if need_id else None
+    if need is not None and (need.institution_id != actor["institution_id"] or need.status != "open"):
+        raise RuleError("missing", "That spare ask is not open at your institute.")
+    part = db.scalar(
+        select(EquipmentPart).where(
+            EquipmentPart.equipment_id == equipment_id,
+            EquipmentPart.offered.is_(True),
+            func.lower(EquipmentPart.part_name) == spare.lower(),
+        )
+    )
+    if part is None and need is not None and need.catalog_part_id:
+        part = db.scalar(
+            select(EquipmentPart).where(
+                EquipmentPart.equipment_id == equipment_id,
+                EquipmentPart.offered.is_(True),
+                EquipmentPart.catalog_part_id == need.catalog_part_id,
+            )
+        )
     waiting = db.scalar(
         select(Inquiry.id).where(
             Inquiry.requesting_institution_id == actor["institution_id"],
@@ -655,6 +861,8 @@ def create_inquiry(db: Session, actor: dict, equipment_id: int, own_equipment_id
         requesting_institution_id=actor["institution_id"],
         requested_by=actor["user_id"],
         requester_equipment_id=own_equipment_id,
+        need_id=need.id if need else None,
+        equipment_part_id=part.id if part else None,
         status=status,
         request_note=note[:1000],
         spare_part_name=spare[:120],
@@ -682,6 +890,7 @@ def create_inquiry(db: Session, actor: dict, equipment_id: int, own_equipment_id
             href=f"/approvals?request={row.id}",
             except_user_id=actor["user_id"],
         )
+        _queue_request_mail(db, row, "A request is waiting for your institute")
     return row
 
 
@@ -711,7 +920,7 @@ def _inquiry_view(db: Session, actor: dict, row: Inquiry) -> dict:
     asking = db.get(Institute, row.requesting_institution_id)
     requester = db.get(User, row.requested_by)
     incoming = target.institution_id == actor["institution_id"]
-    accepted = row.status == "approved"
+    accepted = row.status in ("approved", "chosen", "handed_over")
     show_private = incoming or accepted
     image = _latest_file(db, target.id, "image")
     pdf = _latest_file(db, target.id, "pdf") if show_private else None
@@ -719,10 +928,16 @@ def _inquiry_view(db: Session, actor: dict, row: Inquiry) -> dict:
         ("outgoing", "institute"): "Waiting for your institute approval",
         ("outgoing", "requested"): "Waiting from other institute",
         ("outgoing", "approved"): "Accepted",
+        ("outgoing", "chosen"): "We will take this part",
+        ("outgoing", "handed_over"): "Part handed over",
+        ("outgoing", "closed"): "Closed: another institute was chosen",
         ("outgoing", "refused"): "Refused",
         ("outgoing", "home_refused"): "Refused by your institute",
         ("incoming", "requested"): "Waiting for your approval",
         ("incoming", "approved"): "Accepted",
+        ("incoming", "chosen"): "The other institute will take this part",
+        ("incoming", "handed_over"): "Part handed over",
+        ("incoming", "closed"): "Closed: another institute was chosen",
         ("incoming", "refused"): "Refused",
     }
     side = "incoming" if incoming else "outgoing"
@@ -760,9 +975,16 @@ def _inquiry_view(db: Session, actor: dict, row: Inquiry) -> dict:
         "pdf_id": pdf.id if pdf else None,
         "pdf_name": pdf.original_name if pdf else "",
         "contact": contact,
+        "city": (asking.city if incoming and asking else owner.city if owner else ""),
+        "need_id": row.need_id,
+        "equipment_part_id": row.equipment_part_id,
+        "close_reason": row.close_reason,
+        "handover": "unconfirmed" if row.status in ("approved", "chosen") else ("handed_over" if row.status == "handed_over" else ""),
         "can_release": (not incoming) and row.status == "institute" and is_manager(actor["roles"]),
         "can_decide": incoming and row.status == "requested" and is_manager(actor["roles"]),
-        "can_ask_again": row.status in ("approved", "refused", "home_refused"),
+        "can_choose": (not incoming) and row.status == "approved",
+        "can_hand_over": incoming and row.status in ("approved", "chosen") and is_manager(actor["roles"]),
+        "can_ask_again": row.status in ("approved", "refused", "home_refused", "closed"),
     }
 
 
@@ -863,7 +1085,193 @@ def decide_inquiry(db: Session, actor: dict, inquiry_id: int, decision: str, not
         body=row.spare_part_name,
         href=f"/requests/{row.id}",
     )
+    if decision == "approved":
+        contact = _contact_line(db, target.institution_id, row.decided_by)
+        _queue_request_mail(db, row, "A request was accepted", extra=contact, to_requester=True)
+    else:
+        _queue_request_mail(db, row, "A request was refused", extra=row.decision_note, to_requester=True)
     return row
+
+
+def _contact_line(db: Session, institution_id: int, decided_by: int | None) -> str:
+    institute = db.get(Institute, institution_id)
+    city = institute.city if institute and institute.city else ""
+    nodals = _nodal_contacts(db, institution_id)
+    person = nodals[0] if nodals else None
+    if person is None and decided_by:
+        user = db.get(User, decided_by)
+        if user:
+            person = {"display_name": user.display_name, "email": user.email, "phone": user.phone}
+    bits = [institute.name if institute else "", city]
+    if person:
+        bits.extend([person.get("display_name") or "", person.get("email") or "", person.get("phone") or ""])
+    return " · ".join(bit for bit in bits if bit)
+
+
+def _queue_request_mail(db: Session, row: Inquiry, title: str, extra: str = "", to_requester: bool = False) -> None:
+    from app.mail import notice_copy, public_link, queue_mail
+
+    target = db.get(Equipment, row.equipment_id)
+    if target is None:
+        return
+    if to_requester:
+        user = db.get(User, row.requested_by)
+        recipients = [user] if user else []
+        link = public_link(f"/requests/{row.id}")
+    else:
+        recipients = [db.get(User, user_id) for user_id in [target.custodian_user_id, *_manager_ids(db, target.institution_id)]]
+        link = public_link("/approvals")
+    subject, text, html = notice_copy(
+        title=title,
+        instrument=f"{target.equipment_name}, {target.original_brand} {target.original_model}".strip(),
+        part=row.spare_part_name,
+        code=request_code(row.id),
+        link=link,
+        extra=extra,
+    )
+    seen = set()
+    for user in recipients:
+        if user is None or not user.email or user.id in seen:
+            continue
+        seen.add(user.id)
+        queue_mail(db, user_id=user.id, to_address=user.email, subject=subject, text=text, html=html)
+
+
+def choose_inquiry(db: Session, actor: dict, inquiry_id: int) -> Inquiry:
+    """Buyer marks the accepted request they will take. Other requests for that need close."""
+    require_role(actor)
+    row = db.get(Inquiry, inquiry_id)
+    if row is None or row.requesting_institution_id != actor["institution_id"] or row.status != "approved":
+        raise RuleError("denied", "Choose an accepted request from your institute.")
+    if not is_manager(actor["roles"]) and row.requested_by != actor["user_id"]:
+        raise RuleError("denied", "You can choose the request you sent.")
+    need = db.get(PartNeed, row.need_id) if row.need_id else None
+    row.status = "chosen"
+    row.close_reason = ""
+    if need is not None:
+        need.status = "fulfilled"
+        others = db.scalars(
+            select(Inquiry).where(
+                Inquiry.need_id == need.id,
+                Inquiry.id != row.id,
+                Inquiry.removed_at.is_(None),
+                Inquiry.status.in_(("institute", "requested", "approved")),
+            )
+        ).all()
+        for other in others:
+            other.status = "closed"
+            other.close_reason = "another_institute"
+            other.decision_note = "Closed: another institute was chosen"
+            other.decided_at = utcnow()
+    audit(
+        db,
+        actor,
+        "inquiry.chosen",
+        "inquiry",
+        row.id,
+        {"need_id": row.need_id, "equipment_part_id": row.equipment_part_id},
+    )
+    return row
+
+
+def hand_over_inquiry(db: Session, actor: dict, inquiry_id: int) -> Inquiry:
+    """Seller marks the part handed over. The same part cannot go to two buyers."""
+    require_role(actor)
+    _require_manager(actor)
+    row = db.get(Inquiry, inquiry_id)
+    target = db.get(Equipment, row.equipment_id) if row else None
+    if row is None or target is None or target.institution_id != actor["institution_id"] or row.status not in ("approved", "chosen"):
+        raise RuleError("denied", "This request is not waiting for handover.")
+    if row.equipment_part_id:
+        taken = db.scalar(
+            select(Inquiry.id).where(
+                Inquiry.equipment_part_id == row.equipment_part_id,
+                Inquiry.id != row.id,
+                Inquiry.status == "handed_over",
+            )
+        )
+        if taken:
+            raise RuleError("denied", "That part has already been handed over.")
+        part = db.get(EquipmentPart, row.equipment_part_id)
+        if part is not None:
+            part.offered = False
+            part.offer_kind = ""
+    row.status = "handed_over"
+    if row.need_id:
+        need = db.get(PartNeed, row.need_id)
+        if need is not None and need.status == "open":
+            need.status = "fulfilled"
+        others = db.scalars(
+            select(Inquiry).where(
+                Inquiry.equipment_part_id == row.equipment_part_id,
+                Inquiry.id != row.id,
+                Inquiry.removed_at.is_(None),
+                Inquiry.status.in_(("institute", "requested", "approved", "chosen")),
+            )
+        ).all() if row.equipment_part_id else []
+        for other in others:
+            other.status = "closed"
+            other.close_reason = "handed_over"
+            other.decision_note = "Closed: the part was handed over"
+    audit(
+        db,
+        actor,
+        "inquiry.handed_over",
+        "inquiry",
+        row.id,
+        {"need_id": row.need_id, "equipment_part_id": row.equipment_part_id},
+    )
+    return row
+
+
+def remind_unconfirmed(db: Session) -> int:
+    from datetime import timedelta
+
+    from app.mail import notice_copy, public_link, queue_mail
+
+    cutoff = utcnow() - timedelta(days=3)
+    rows = db.scalars(
+        select(Inquiry).where(
+            Inquiry.status.in_(("approved", "chosen")),
+            Inquiry.removed_at.is_(None),
+            Inquiry.decided_at.is_not(None),
+            Inquiry.decided_at <= cutoff,
+        )
+    ).all()
+    sent = 0
+    for row in rows:
+        already = db.scalar(
+            select(Notification.id).where(
+                Notification.kind == "handover_reminder",
+                Notification.href == f"/requests/{row.id}",
+            )
+        )
+        if already:
+            continue
+        target = db.get(Equipment, row.equipment_id)
+        if target is None:
+            continue
+        _notify(
+            db,
+            [row.requested_by, target.custodian_user_id],
+            kind="handover_reminder",
+            title="Handover is not confirmed",
+            body=row.spare_part_name,
+            href=f"/requests/{row.id}",
+        )
+        user = db.get(User, row.requested_by)
+        if user and user.email:
+            subject, text, html = notice_copy(
+                title="Reminder: an accepted request is still waiting for handover",
+                instrument=target.equipment_name,
+                part=row.spare_part_name,
+                code=request_code(row.id),
+                link=public_link(f"/requests/{row.id}"),
+                extra="Handover is not confirmed.",
+            )
+            queue_mail(db, user_id=user.id, to_address=user.email, subject=subject, text=text, html=html)
+        sent += 1
+    return sent
 
 
 def offer_equipment(db: Session, actor: dict, equipment_id: int) -> Equipment:
@@ -881,8 +1289,11 @@ def offer_equipment(db: Session, actor: dict, equipment_id: int) -> Equipment:
         row.publication_status = "approved"
         row.reviewed_by = actor["user_id"]
         row.reviewed_at = utcnow()
+        wanted = _already_wanted(db, row.category_id, row.equipment_name, row.catalog_model_id)
+        _admit_for_directory(db, actor, row, wanted)
     audit(db, actor, "equipment.offered", "equipment", row.id, {"publication_status": row.publication_status})
-    announce_listing(db, row)
+    if _listed(row):
+        announce_listing(db, row)
     return row
 
 
@@ -897,32 +1308,50 @@ def exact_matches(db: Session, *, catalog_model_id: int | None, catalog_part_id:
     rows = db.scalars(
         select(Equipment).where(
             Equipment.publication_status == "approved",
+            Equipment.review_status == "allowed",
             Equipment.offered.is_(True),
             Equipment.catalog_model_id == catalog_model_id,
             Equipment.institution_id != except_institution_id,
         )
     ).all()
+    if not rows:
+        return []
+    ids = [row.id for row in rows]
+    parts = db.scalars(
+        select(EquipmentPart).where(
+            EquipmentPart.equipment_id.in_(ids),
+            EquipmentPart.catalog_part_id == catalog_part_id,
+            EquipmentPart.offered.is_(True),
+        )
+    ).all()
+    part_by_equipment = {part.equipment_id: part for part in parts}
+    institutes = {
+        item.id: item
+        for item in db.scalars(select(Institute).where(Institute.id.in_({row.institution_id for row in rows}))).all()
+    }
+    images = {}
+    for image in db.scalars(
+        select(EquipmentFile).where(EquipmentFile.equipment_id.in_(ids), EquipmentFile.kind == "image").order_by(EquipmentFile.id)
+    ).all():
+        images[image.equipment_id] = image
     found = []
     for row in rows:
-        part = db.scalar(
-            select(EquipmentPart).where(
-                EquipmentPart.equipment_id == row.id,
-                EquipmentPart.catalog_part_id == catalog_part_id,
-                EquipmentPart.offered.is_(True),
-            )
-        )
+        part = part_by_equipment.get(row.id)
         if part is None:
             continue
-        institute = db.get(Institute, row.institution_id)
-        image = _latest_file(db, row.id, "image")
+        institute = institutes.get(row.institution_id)
+        image = images.get(row.id)
         found.append(
             {
                 "equipment_id": row.id,
+                "equipment_part_id": part.id,
                 "equipment_name": row.equipment_name,
                 "original_brand": row.original_brand,
                 "original_model": row.original_model,
                 "institution_name": institute.name if institute else "",
+                "city": institute.city if institute else "",
                 "part_name": part.part_name,
+                "offer_kind": part.offer_kind or "sell",
                 "price_inr": _price_out(part.price_inr),
                 "image_id": image.id if image else None,
                 "source": "exact",
@@ -946,7 +1375,7 @@ def listing_report(db: Session, equipment: Equipment) -> dict:
         ).all()
         offered_ids = {part.catalog_part_id for part in parts}
         part_names = [part.part_name for part in parts]
-    listed = equipment.publication_status == "approved" and equipment.offered
+    listed = _listed(equipment)
     asks = []
     if listed and offered_ids:
         needs = db.scalars(
@@ -973,6 +1402,9 @@ def listing_report(db: Session, equipment: Equipment) -> dict:
         "available": bool(asks),
         "part_names": part_names,
         "asks": asks,
+        "publication_status": equipment.publication_status,
+        "review_status": equipment.review_status,
+        "review_note": equipment.review_note,
     }
 
 
@@ -996,7 +1428,7 @@ def _notify_listing_result(db: Session, actor: dict, equipment: Equipment, repor
 
 def announce_listing(db: Session, equipment: Equipment) -> int:
     """Tell people whose open need names the same catalog instrument and part. Drafts do not match."""
-    if not equipment.offered or equipment.publication_status != "approved" or not equipment.catalog_model_id:
+    if not _listed(equipment) or not equipment.catalog_model_id:
         return 0
     db.flush()
     offered_parts = db.scalars(
@@ -1146,15 +1578,189 @@ def _catalog_view(db: Session, row: CatalogModel) -> dict:
     }
 
 
+def _denied_keys(db: Session, category_id: int) -> set[str]:
+    rows = db.scalars(
+        select(CatalogDecision.name_key).where(
+            CatalogDecision.category_id == category_id,
+            CatalogDecision.allowed.is_(False),
+        )
+    ).all()
+    return set(rows)
+
+
+def lookup_catalog(db: Session, category_id: int, name: str) -> dict:
+    typed = (name or "").strip()
+    if category_id < 1 or len(typed) < 2:
+        raise RuleError("invalid", "Choose a category and name the instrument.")
+    if db.get(Category, category_id) is None:
+        raise RuleError("invalid", "Choose a category.")
+    exact = db.scalar(
+        select(CatalogModel).where(
+            CatalogModel.category_id == category_id,
+            CatalogModel.name_key == fold_match(typed),
+        )
+    )
+    if exact is not None and fold_match(exact.name) != fold_match(typed):
+        exact = None
+    denied = _decision(db, category_id, typed)
+    if denied is not None and not denied.allowed:
+        exact = None
+    matches = search_catalog(db, category_id, typed)
+    if exact is not None:
+        matches = [row for row in matches if row["id"] != exact.id]
+    return {
+        "typed": typed,
+        "exact": _catalog_view(db, exact) if exact is not None else None,
+        "matches": matches,
+    }
+
+
+def list_catalog_names(db: Session, category_id: int) -> list[dict]:
+    if category_id < 1 or db.get(Category, category_id) is None:
+        raise RuleError("invalid", "Choose a category.")
+    denied = _denied_keys(db, category_id)
+    rows = db.scalars(
+        select(CatalogModel).where(CatalogModel.category_id == category_id).order_by(CatalogModel.name)
+    ).all()
+    return [{"id": row.id, "name": row.name} for row in rows if row.name_key not in denied]
+
+
 def search_catalog(db: Session, category_id: int, query: str) -> list[dict]:
     needle = fold_match(query)
+    denied = _denied_keys(db, category_id)
     stmt = select(CatalogModel).where(CatalogModel.category_id == category_id)
     if needle:
         stmt = stmt.where(
             or_(CatalogModel.name_key.contains(needle), func.lower(CatalogModel.name).contains(needle))
         )
     rows = db.scalars(stmt.order_by(CatalogModel.name).limit(12)).all()
-    return [_catalog_view(db, row) for row in rows]
+    return [_catalog_view(db, row) for row in rows if row.name_key not in denied]
+
+
+def _part_names(raw) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    names = []
+    seen = set()
+    for item in raw[:12]:
+        if isinstance(item, dict):
+            part_name = str(item.get("part_name") or item.get("name") or "").strip()[:120]
+        else:
+            part_name = str(item).strip()[:120]
+        key = fold_match(part_name)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        names.append(part_name)
+    return names
+
+
+def _store_catalog_parts(db: Session, model: CatalogModel, parts: list[str]) -> None:
+    have = set(db.scalars(select(CatalogPart.part_key).where(CatalogPart.catalog_model_id == model.id)).all())
+    for part_name in parts:
+        key = fold_match(part_name)[:120]
+        if not key or key in have:
+            continue
+        db.add(CatalogPart(catalog_model_id=model.id, part_name=part_name, part_key=key))
+        have.add(key)
+    db.flush()
+
+
+def _allow_flag(value) -> bool:
+    if value is True:
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() in {"true", "yes", "allow", "1"}
+    return False
+
+
+def prepare_catalog(db: Session, category_id: int, name: str, brand: str = "", model: str = "") -> dict:
+    from app.llm import complete_json, configured
+
+    category = db.get(Category, category_id)
+    typed = (name or "").strip()
+    if category is None or len(typed) < 2:
+        raise RuleError("invalid", "Choose a category and name the instrument.")
+    decided = _decision(db, category_id, typed)
+    if decided is not None and not decided.allowed:
+        return {
+            "allowed": False,
+            "known": False,
+            "reason": decided.reason or "This equipment is not listed on this portal.",
+            "instrument": None,
+            "configured": configured(),
+            "called": False,
+        }
+    exact = db.scalar(
+        select(CatalogModel).where(
+            CatalogModel.category_id == category_id,
+            CatalogModel.name_key == fold_match(typed),
+        )
+    )
+    if exact is None:
+        exact = next(
+            (
+                row
+                for row in db.scalars(select(CatalogModel).where(CatalogModel.category_id == category_id)).all()
+                if fold_match(row.name) == fold_match(typed)
+            ),
+            None,
+        )
+    if exact is not None and fold_match(exact.name) != fold_match(typed):
+        exact = None
+    if exact is not None:
+        if decided is None:
+            _store_decision(db, category_id, exact.name, True, "Already in the catalog.")
+        view = _catalog_view(db, exact)
+        return {
+            "allowed": True,
+            "known": True,
+            "reason": "",
+            "instrument": view,
+            "configured": configured(),
+            "called": False,
+        }
+    if not configured():
+        return {
+            "allowed": True,
+            "known": False,
+            "reason": "",
+            "instrument": {"id": None, "name": typed, "category_id": category_id, "parts": []},
+            "configured": False,
+            "called": False,
+        }
+    try:
+        from app.prompts import PREPARE_SYSTEM, prepare_user
+
+        data = complete_json(PREPARE_SYSTEM, prepare_user(category.name, typed, brand.strip(), model.strip()))
+    except Exception as exc:
+        logger.exception("instrument prepare failed")
+        raise RuleError("invalid", "This instrument could not be checked. Try Next again.") from exc
+    reason = str(data.get("reason") or "").strip()[:400]
+    if not _allow_flag(data.get("allow")):
+        note = reason or "This equipment is not listed on this portal."
+        _store_decision(db, category_id, typed, False, note)
+        return {
+            "allowed": False,
+            "known": False,
+            "reason": note,
+            "instrument": None,
+            "configured": True,
+            "called": True,
+        }
+    catalog = CatalogModel(category_id=category_id, name=typed[:160], name_key=fold_match(typed)[:160])
+    db.add(catalog)
+    db.flush()
+    _store_catalog_parts(db, catalog, _part_names(data.get("parts")))
+    _store_decision(db, category_id, typed, True, reason or "Allowed for the directory.")
+    return {
+        "allowed": True,
+        "known": False,
+        "reason": reason,
+        "instrument": _catalog_view(db, catalog),
+        "configured": True,
+        "called": True,
+    }
 
 
 def suggest_catalog(db: Session, category_id: int, name: str) -> dict:
@@ -1206,8 +1812,14 @@ def suggest_catalog(db: Session, category_id: int, name: str) -> dict:
 
 def create_need(db: Session, actor: dict, payload: dict) -> dict:
     require_role(actor)
+    extra_parts = payload.get("parts") if isinstance(payload.get("parts"), list) else []
     part_name = (payload.get("part_name") or "").strip()
     note = (payload.get("note") or "").strip()
+    if extra_parts and not part_name:
+        first = extra_parts[0] if extra_parts else {}
+        part_name = str(first.get("part_name") or "").strip()
+        if not payload.get("catalog_part_id"):
+            payload = {**payload, "catalog_part_id": first.get("catalog_part_id")}
     if not part_name or not note:
         raise RuleError("invalid", "Name the part and say what the instrument needs it for.")
     data = _validate_equipment({**payload, "parts": []})
@@ -1216,6 +1828,7 @@ def create_need(db: Session, actor: dict, payload: dict) -> dict:
     if _serial_taken(db, actor["institution_id"], data["serial_number"]):
         raise RuleError("serial", "That serial is already registered for your institution.")
     data.pop("parts")
+    _require_wanted(db, data["category_id"], data["equipment_name"])
     model = _bind_model(db, data["category_id"], data["equipment_name"], _optional_id(payload.get("catalog_model_id")))
     catalog_part = _bind_part(db, model, part_name, _optional_id(payload.get("catalog_part_id")))
     data["catalog_model_id"] = model.id
@@ -1266,7 +1879,7 @@ def create_need(db: Session, actor: dict, payload: dict) -> dict:
         title = "Not available"
         body = f"No other institute has listed {need.part_name} for {row.equipment_name} yet."
     _notify(db, [actor["user_id"]], kind="need_result", title=title, body=body, href=f"/match/{need.id}")
-    return {
+    created = {
         "id": need.id,
         "equipment_id": row.id,
         "part_name": need.part_name,
@@ -1274,7 +1887,37 @@ def create_need(db: Session, actor: dict, payload: dict) -> dict:
         "available": count > 0,
         "matches": matches,
         "mail_configured": mail_configured(),
+        "needs": [{"id": need.id, "part_name": need.part_name}],
     }
+    for item in extra_parts[1:]:
+        name = str(item.get("part_name") or "").strip()
+        if not name:
+            continue
+        catalog_part = _bind_part(db, model, name, _optional_id(item.get("catalog_part_id")))
+        db.add(
+            EquipmentPart(
+                equipment_id=row.id,
+                part_name=catalog_part.part_name,
+                catalog_part_id=catalog_part.id,
+                condition_code="faulty",
+                offered=False,
+            )
+        )
+        extra = PartNeed(
+            institution_id=actor["institution_id"],
+            requested_by=actor["user_id"],
+            equipment_id=row.id,
+            part_name=catalog_part.part_name,
+            catalog_part_id=catalog_part.id,
+            note=note[:1000],
+            notify=bool(payload.get("notify")),
+            status="open",
+        )
+        db.add(extra)
+        db.flush()
+        audit(db, actor, "need.create", "part_need", extra.id, {"equipment_id": row.id, "notify": extra.notify})
+        created["needs"].append({"id": extra.id, "part_name": extra.part_name})
+    return created
 
 
 def _need_visible(actor: dict, need: PartNeed) -> bool:
@@ -1342,6 +1985,52 @@ def list_my_needs(db: Session, actor: dict) -> list[dict]:
     return views
 
 
+def _match_rank(status: str) -> int:
+    order = {"approved": 0, "chosen": 0, "handed_over": 0, "institute": 1, "requested": 1, "": 2, "refused": 3, "home_refused": 3, "closed": 4}
+    return order.get(status, 5)
+
+
+def _match_label(status: str) -> str:
+    return {
+        "": "Request",
+        "institute": "Waiting",
+        "requested": "Waiting",
+        "approved": "Accepted",
+        "chosen": "Accepted",
+        "handed_over": "Accepted",
+        "refused": "Refused",
+        "home_refused": "Refused",
+        "closed": "Closed",
+    }.get(status, "Request")
+
+
+def _request_states(db: Session, institution_id: int) -> dict:
+    rows = db.scalars(
+        select(Inquiry).where(
+            Inquiry.requesting_institution_id == institution_id,
+            Inquiry.removed_at.is_(None),
+        )
+    ).all()
+    found = {}
+    for row in rows:
+        view = {
+            "id": row.id,
+            "status": row.status,
+            "code": request_code(row.id),
+            "note": row.decision_note,
+            "contact": [],
+        }
+        if row.status in ("approved", "chosen", "handed_over"):
+            target = db.get(Equipment, row.equipment_id)
+            if target is not None:
+                nodals = _nodal_contacts(db, target.institution_id)
+                view["contact"] = nodals
+        if row.need_id:
+            found[(row.need_id, row.equipment_id)] = view
+        found[(0, row.equipment_id, row.spare_part_name.lower())] = view
+    return found
+
+
 def _open_request_pairs(db: Session, institution_id: int) -> set[tuple[int, str]]:
     rows = db.scalars(
         select(Inquiry).where(
@@ -1359,12 +2048,14 @@ def auto_matches(db: Session, actor: dict, need_id: int = 0) -> list[dict]:
     again on every visit, so a listing approved later shows up without a new ask.
     """
     require_role(actor)
-    rows = db.scalars(
-        select(PartNeed)
-        .where(PartNeed.institution_id == actor["institution_id"], PartNeed.status == "open")
-        .order_by(PartNeed.id.desc())
-    ).all()
+    stmt = select(PartNeed).where(PartNeed.institution_id == actor["institution_id"])
+    if need_id:
+        stmt = stmt.where(PartNeed.id == need_id, PartNeed.status.in_(("open", "fulfilled")))
+    else:
+        stmt = stmt.where(PartNeed.status == "open")
+    rows = db.scalars(stmt.order_by(PartNeed.id.desc())).all()
     waiting = _open_request_pairs(db, actor["institution_id"])
+    states = _request_states(db, actor["institution_id"])
     board = []
     for need in rows:
         if need_id and need.id != need_id:
@@ -1384,6 +2075,14 @@ def auto_matches(db: Session, actor: dict, need_id: int = 0) -> list[dict]:
         )
         for match in matches:
             match["requested"] = (match["equipment_id"], need.part_name.lower()) in waiting
+            state = states.get((need.id, match["equipment_id"])) or states.get((0, match["equipment_id"], need.part_name.lower()))
+            match["request_status"] = state["status"] if state else ""
+            match["request_id"] = state["id"] if state else None
+            match["request_code"] = state["code"] if state else ""
+            match["decision_note"] = state["note"] if state else ""
+            match["contact"] = state["contact"] if state else []
+            match["request_label"] = _match_label(match["request_status"])
+        matches.sort(key=lambda item: (_match_rank(item.get("request_status") or ""), item["institution_name"]))
         board.append(
             {
                 "id": need.id,
@@ -1568,7 +2267,7 @@ def file_allowed(db: Session, actor: dict, file_row: EquipmentFile) -> bool:
         return False
     same = equipment.institution_id == actor["institution_id"]
     if file_row.kind == "image":
-        return same or equipment.publication_status == "approved"
+        return same or _listed(equipment)
     if same:
         return True
     approved = db.scalar(
@@ -1587,7 +2286,7 @@ def _count(db: Session, statement) -> int:
 
 def _request_counts(statuses: list[str]) -> dict:
     waiting = sum(1 for status in statuses if status in ("institute", "requested"))
-    accepted = sum(1 for status in statuses if status == "approved")
+    accepted = sum(1 for status in statuses if status in ("approved", "chosen", "handed_over"))
     refused = sum(1 for status in statuses if status in ("refused", "home_refused"))
     decided = accepted + refused
     return {
@@ -1608,6 +2307,7 @@ def admin_summary(db: Session, actor: dict) -> dict:
         Equipment.record_kind == "offer",
         Equipment.offered.is_(True),
         Equipment.publication_status == "approved",
+        Equipment.review_status == "allowed",
     )
     listed_ids = select(Equipment.id).where(*listed)
     sent = db.scalars(
@@ -1653,6 +2353,7 @@ def admin_summary(db: Session, actor: dict) -> dict:
         Equipment.record_kind == "offer",
         Equipment.offered.is_(True),
         Equipment.publication_status == "approved",
+        Equipment.review_status == "allowed",
     )
     return {
         "institute_name": actor["institution_name"],
@@ -1710,7 +2411,10 @@ def admin_summary(db: Session, actor: dict) -> dict:
             ),
             "requests_accepted": _count(
                 db,
-                select(func.count(Inquiry.id)).where(Inquiry.removed_at.is_(None), Inquiry.status == "approved"),
+                select(func.count(Inquiry.id)).where(
+                    Inquiry.removed_at.is_(None),
+                    Inquiry.status.in_(("approved", "chosen", "handed_over")),
+                ),
             ),
         },
         "by_category": [
@@ -1723,3 +2427,70 @@ def admin_summary(db: Session, actor: dict) -> dict:
         ],
         "parts_asked": [{"part_name": name, "asks": int(count)} for name, count in parts],
     }
+
+
+def _require_operator(actor: dict) -> None:
+    if not actor.get("can_operate"):
+        raise RuleError("denied", "Only the portal operator can do this.")
+
+
+def operator_listings(db: Session, actor: dict) -> list[dict]:
+    require_role(actor)
+    _require_operator(actor)
+    rows = db.scalars(
+        select(Equipment)
+        .where(Equipment.record_kind == "offer", Equipment.offered.is_(True))
+        .order_by(Equipment.id.desc())
+    ).all()
+    cards = []
+    for row in rows:
+        card = equipment_card(db, row, include_serial=False)
+        card["review_status"] = row.review_status
+        card["review_note"] = row.review_note
+        cards.append(card)
+    return cards
+
+
+def operator_review(db: Session, actor: dict, equipment_id: int, action: str, reason: str) -> Equipment:
+    require_role(actor)
+    _require_operator(actor)
+    row = db.get(Equipment, equipment_id)
+    if row is None or row.record_kind != "offer":
+        raise RuleError("missing", "That listing is not on the portal.")
+    if action == "allow":
+        row.review_status = "allowed"
+        row.publication_status = "approved"
+        row.review_note = reason.strip()[:400]
+        announce_listing(db, row)
+    elif action == "hold":
+        row.review_status = "held"
+        row.publication_status = "draft"
+        row.review_note = reason.strip()[:400] or "Held by the portal operator."
+    elif action == "remove":
+        row.review_status = "refused"
+        row.publication_status = "rejected"
+        row.review_note = reason.strip()[:400] or "Removed by the portal operator."
+    elif action == "restore":
+        row.review_status = "allowed"
+        row.publication_status = "approved"
+        row.review_note = reason.strip()[:400]
+        announce_listing(db, row)
+    else:
+        raise RuleError("invalid", "Allow, hold, remove, or restore this listing.")
+    row.reviewed_by = actor["user_id"]
+    row.reviewed_at = utcnow()
+    audit(db, actor, f"listing.{action}", "equipment", row.id, {"reason": row.review_note})
+    if action in {"hold", "remove"}:
+        from app.mail import listing_review_copy, public_link, queue_mail
+
+        user = db.get(User, row.custodian_user_id)
+        if user and user.email:
+            subject, text, html = listing_review_copy(
+                verdict="refused" if action == "remove" else "held",
+                instrument=row.equipment_name,
+                parts="the listed parts",
+                reason=row.review_note,
+                link=public_link("/profile"),
+            )
+            queue_mail(db, user_id=user.id, to_address=user.email, subject=subject, text=text, html=html)
+    return row

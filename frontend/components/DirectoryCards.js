@@ -73,7 +73,7 @@ export function ListedCard({ item, rail = false }) {
   );
 }
 
-export function MatchOffer({ item, rail = false, busy = false, onRequest }) {
+export function MatchOffer({ item, rail = false, busy = false, onRequest, onChoose }) {
   const cardClass = rail ? "gate-card gate-rail-card" : "gate-card";
   const price = item.price_inr ? `₹${Number(item.price_inr).toLocaleString("en-IN")}` : "";
 
@@ -89,12 +89,32 @@ export function MatchOffer({ item, rail = false, busy = false, onRequest }) {
       <p>{item.original_brand} {item.original_model}</p>
       {item.asked_equipment ? <p className="gate-quiet">For your {item.asked_part} on {item.asked_equipment}</p> : null}
       <div className="gate-badge-row">
-        <span className="gate-badge gate-badge-accent">{item.part_name}{price ? ` · ${price}` : ""}</span>
+        <span className="gate-badge gate-badge-accent">{item.part_name}{item.offer_kind === "donate" ? " · Donated" : price ? ` · ${price}` : ""}</span>
+        {item.request_label && item.request_label !== "Request" ? <span className="gate-badge">{item.request_label}</span> : null}
       </div>
+      {item.request_status === "approved" || item.request_status === "chosen" || item.request_status === "handed_over" ? (
+        <p className="gate-quiet">
+          {item.city ? `${item.city}. ` : ""}
+          {item.request_code}
+          {(item.contact || []).map((person) => ` · ${person.display_name} · ${person.email}${person.phone ? ` · ${person.phone}` : ""}`).join("")}
+        </p>
+      ) : null}
+      {item.decision_note && (item.request_status === "refused" || item.request_status === "home_refused") ? (
+        <p className="gate-quiet">{item.decision_note}</p>
+      ) : null}
       <div className="gate-row-actions">
-        <button className="gate-solid" type="button" disabled={busy || item.requested} onClick={() => onRequest(item)}>
-          {item.requested ? "Requested" : "Request this spare"}
-        </button>
+        {(!item.request_status || item.request_status === "refused" || item.request_status === "home_refused" || item.request_status === "closed") && onRequest ? (
+          <button className="gate-solid" type="button" disabled={busy} onClick={() => onRequest(item)}>
+            Request this spare
+          </button>
+        ) : (
+          <button className="gate-solid" type="button" disabled>
+            {item.request_label || "Waiting"}
+          </button>
+        )}
+        {item.can_choose && onChoose ? (
+          <button className="gate-line" type="button" onClick={() => onChoose(item)}>We will take this part</button>
+        ) : null}
         <Link className="gate-line" href={`/match/${item.need_id}`}>All institutes</Link>
       </div>
     </article>

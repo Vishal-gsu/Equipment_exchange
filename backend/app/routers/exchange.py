@@ -12,8 +12,10 @@ from app.logic import (
     RuleError,
     audit,
     create_equipment,
+    choose_inquiry,
     create_inquiry,
     decide_inquiry,
+    hand_over_inquiry,
     directory,
     directory_one,
     file_allowed,
@@ -38,6 +40,9 @@ from app.logic import (
     withdraw_need,
     create_need,
     listing_report,
+    list_catalog_names,
+    lookup_catalog,
+    prepare_catalog,
     search_catalog,
     suggest_catalog,
 )
@@ -45,10 +50,10 @@ from app.llm import status as llm_status
 from app.matching import catalog_table, match_spares
 from app.models import Equipment, EquipmentFile
 from app.pdftext import read_pdf
-from app.schemas import CatalogSuggestIn, DecideIn, EquipmentIn, InquiryIn, LlmCheckIn, MatchIn, NeedIn, ReleaseIn
+from app.schemas import CatalogPrepareIn, CatalogSuggestIn, DecideIn, EquipmentIn, InquiryIn, LlmCheckIn, MatchIn, NeedIn, ReleaseIn
 
 logger = logging.getLogger("equip")
-from app.uploads import detected_mime, safe_path, stored_name, write_bytes
+from app.uploads import detected_mime, max_bytes, safe_path, stored_name, write_bytes
 
 router = APIRouter()
 
@@ -125,7 +130,7 @@ def equipment_file(
     row = db.get(Equipment, equipment_id)
     if row is None or row.institution_id != actor["institution_id"]:
         raise RuleError("missing", "That equipment is not at your institute.")
-    raw = upload.file.read(8_000_001)
+    raw = upload.file.read(max_bytes(kind) + 1)
     mime = detected_mime(kind, raw)
     name = stored_name(equipment_id, kind, mime)
     original = Path(upload.filename or kind).name.replace("\x00", "")[:200] or kind
@@ -183,6 +188,33 @@ def needs_index(db: Session = Depends(get_db), actor: dict = Depends(signed_in))
 def needs_withdraw(need_id: int, db: Session = Depends(get_db), actor: dict = Depends(signed_in)):
     withdraw_need(db, actor, need_id)
     return {"ok": True}
+
+
+@router.get("/api/catalog/lookup")
+def catalog_lookup(
+    category_id: int = 0,
+    name: str = "",
+    db: Session = Depends(get_db),
+    actor: dict = Depends(signed_in),
+):
+    del actor
+    return lookup_catalog(db, category_id, name)
+
+
+@router.get("/api/catalog/names")
+def catalog_names(
+    category_id: int = 0,
+    db: Session = Depends(get_db),
+    actor: dict = Depends(signed_in),
+):
+    del actor
+    return list_catalog_names(db, category_id)
+
+
+@router.post("/api/catalog/prepare")
+def catalog_prepare(body: CatalogPrepareIn, db: Session = Depends(get_db), actor: dict = Depends(signed_in)):
+    del actor
+    return prepare_catalog(db, body.category_id, body.name, body.brand, body.model)
 
 
 @router.get("/api/catalog")
@@ -282,7 +314,7 @@ def directory_request(
     db: Session = Depends(get_db),
     actor: dict = Depends(signed_in),
 ):
-    row = create_inquiry(db, actor, equipment_id, body.own_equipment_id, body.spare_part_name, body.note)
+    row = create_inquiry(db, actor, equipment_id, body.own_equipment_id, body.spare_part_name, body.note, body.need_id)
     return {"id": row.id, "code": request_code(row.id), "status": row.status}
 
 
@@ -327,3 +359,15 @@ def inquiry_decide(
 ):
     decide_inquiry(db, actor, inquiry_id, body.decision, body.note)
     return {"ok": True}
+
+
+@router.post("/api/inquiries/{inquiry_id}/choose")
+def inquiry_choose(inquiry_id: int, db: Session = Depends(get_db), actor: dict = Depends(signed_in)):
+    row = choose_inquiry(db, actor, inquiry_id)
+    return {"id": row.id, "status": row.status, "need_id": row.need_id}
+
+
+@router.post("/api/inquiries/{inquiry_id}/handover")
+def inquiry_handover(inquiry_id: int, db: Session = Depends(get_db), actor: dict = Depends(signed_in)):
+    row = hand_over_inquiry(db, actor, inquiry_id)
+    return {"id": row.id, "status": row.status, "equipment_part_id": row.equipment_part_id}

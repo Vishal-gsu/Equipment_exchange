@@ -2,32 +2,84 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import FieldLabel from "../../components/FieldLabel";
 import { GateFooter, GateFrame, GateHeader } from "../../components/GateChrome";
 import { api, clearDevActor, notifyActor } from "../../lib/api";
 
 export default function RegisterPage() {
   const router = useRouter();
-  const [institute, setInstitute] = useState("");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [confirm, setConfirm] = useState("");
+  const [form, setForm] = useState({
+    institute_name: "",
+    address: "",
+    city: "",
+    state: "",
+    display_name: "",
+    position: "",
+    email: "",
+    phone: "",
+    password: "",
+    confirm: "",
+  });
+  const [channels, setChannels] = useState({ email: false, phone: false });
+  const [pendingOtp, setPendingOtp] = useState(false);
+  const [codes, setCodes] = useState({ email: "", phone: "" });
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
+
+  useEffect(() => {
+    api("/api/auth/channels").then(setChannels).catch(() => setChannels({ email: false, phone: false }));
+  }, []);
+
+  function set(field, value) {
+    setForm((current) => ({ ...current, [field]: value }));
+  }
 
   async function submit(event) {
     event.preventDefault();
     setError("");
-    if (password !== confirm) {
+    if (form.password !== form.confirm) {
       setError("The two passwords do not match.");
       return;
     }
     setPending(true);
     try {
       clearDevActor();
-      await api("/api/auth/register", {
+      const saved = await api("/api/auth/register", {
         method: "POST",
-        json: { institute_name: institute, email, password },
+        json: {
+          institute_name: form.institute_name,
+          address: form.address,
+          city: form.city,
+          state: form.state,
+          display_name: form.display_name,
+          position: form.position,
+          email: form.email,
+          phone: form.phone,
+          password: form.password,
+        },
+      });
+      if (saved.pending) {
+        setPendingOtp(true);
+        setPending(false);
+        return;
+      }
+      notifyActor();
+      router.push("/home");
+    } catch (reason) {
+      setError(reason.message);
+      setPending(false);
+    }
+  }
+
+  async function verify(event) {
+    event.preventDefault();
+    setError("");
+    setPending(true);
+    try {
+      await api("/api/auth/register/verify", {
+        method: "POST",
+        json: { purpose: "register", email: form.email, phone: form.phone, codes },
       });
       notifyActor();
       router.push("/home");
@@ -45,22 +97,67 @@ export default function RegisterPage() {
             <div>
               <p className="gate-kicker">New account</p>
               <h1 className="gate-title">Register</h1>
-              <p className="gate-lead">Name your institute, then choose an email and a password. After this you can list a spare or ask for one.</p>
+              <p className="gate-lead">
+                {channels.email || channels.phone
+                  ? "Name the institute and your place there. The account is created only after the code matches."
+                  : "Name the institute and your place there, then choose an email and a password."}
+              </p>
             </div>
-            <form className="gate-form" onSubmit={submit}>
-              {error && <p className="gate-error" role="alert">{error}</p>}
-              <label htmlFor="institute">Institute</label>
-              <input id="institute" value={institute} onChange={(event) => setInstitute(event.target.value)} required autoComplete="organization" />
-              <label htmlFor="email">Email</label>
-              <input id="email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} required autoComplete="email" />
-              <label htmlFor="password">Password</label>
-              <input id="password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} required autoComplete="new-password" />
-              <p className="gate-quiet">10 to 128 characters, with a letter and a number.</p>
-              <label htmlFor="confirm">Repeat password</label>
-              <input id="confirm" type="password" value={confirm} onChange={(event) => setConfirm(event.target.value)} required autoComplete="new-password" />
-              <button className="gate-solid" type="submit" disabled={pending}>{pending ? "Creating…" : "Register"}</button>
-              <p className="gate-quiet">Already registered? <Link href="/login">Sign in</Link></p>
-            </form>
+            {!pendingOtp ? (
+              <form className="gate-form" onSubmit={submit}>
+                {error && <p className="gate-error" role="alert">{error}</p>}
+                <FieldLabel htmlFor="institute" required>Institute name</FieldLabel>
+                <input id="institute" value={form.institute_name} onChange={(event) => set("institute_name", event.target.value)} required autoComplete="organization" />
+                <FieldLabel htmlFor="address" required>Institute address</FieldLabel>
+                <input id="address" value={form.address} onChange={(event) => set("address", event.target.value)} required />
+                <div className="gate-fields">
+                  <div>
+                    <FieldLabel htmlFor="city" required>City</FieldLabel>
+                    <input id="city" value={form.city} onChange={(event) => set("city", event.target.value)} required />
+                  </div>
+                  <div>
+                    <FieldLabel htmlFor="state" required>State</FieldLabel>
+                    <input id="state" value={form.state} onChange={(event) => set("state", event.target.value)} required />
+                  </div>
+                </div>
+                <FieldLabel htmlFor="person" required>Your name</FieldLabel>
+                <input id="person" value={form.display_name} onChange={(event) => set("display_name", event.target.value)} required autoComplete="name" />
+                <FieldLabel htmlFor="position" required>Your position at that institute</FieldLabel>
+                <input id="position" value={form.position} onChange={(event) => set("position", event.target.value)} required />
+                <FieldLabel htmlFor="email" required>Email</FieldLabel>
+                <input id="email" type="email" value={form.email} onChange={(event) => set("email", event.target.value)} required autoComplete="email" />
+                {channels.phone && (
+                  <>
+                    <FieldLabel htmlFor="phone" required>Phone</FieldLabel>
+                    <input id="phone" value={form.phone} onChange={(event) => set("phone", event.target.value)} required autoComplete="tel" />
+                  </>
+                )}
+                <FieldLabel htmlFor="password" required>Password</FieldLabel>
+                <input id="password" type="password" value={form.password} onChange={(event) => set("password", event.target.value)} required autoComplete="new-password" />
+                <p className="gate-quiet">10 to 128 characters, with a letter and a number.</p>
+                <FieldLabel htmlFor="confirm" required>Repeat password</FieldLabel>
+                <input id="confirm" type="password" value={form.confirm} onChange={(event) => set("confirm", event.target.value)} required autoComplete="new-password" />
+                <button className="gate-solid" type="submit" disabled={pending}>{pending ? "Creating…" : "Register"}</button>
+                <p className="gate-quiet">Already registered? <Link href="/login">Sign in</Link></p>
+              </form>
+            ) : (
+              <form className="gate-form" onSubmit={verify}>
+                {error && <p className="gate-error" role="alert">{error}</p>}
+                {channels.email && (
+                  <>
+                    <FieldLabel htmlFor="email-code" required>Email code</FieldLabel>
+                    <input id="email-code" value={codes.email} onChange={(event) => setCodes({ ...codes, email: event.target.value })} required />
+                  </>
+                )}
+                {channels.phone && (
+                  <>
+                    <FieldLabel htmlFor="phone-code" required>Phone code</FieldLabel>
+                    <input id="phone-code" value={codes.phone} onChange={(event) => setCodes({ ...codes, phone: event.target.value })} required />
+                  </>
+                )}
+                <button className="gate-solid" type="submit" disabled={pending}>{pending ? "Checking…" : "Confirm the code"}</button>
+              </form>
+            )}
           </section>
         </div>
         <GateFooter />

@@ -31,6 +31,9 @@ class Institute(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String(160), nullable=False, unique=True)
+    address: Mapped[str] = mapped_column(String(240), nullable=False, default="")
+    city: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    state: Mapped[str] = mapped_column(String(80), nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -42,6 +45,7 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(160), nullable=False, unique=True)
     display_name: Mapped[str] = mapped_column(String(160), nullable=False)
     phone: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    position: Mapped[str] = mapped_column(String(120), nullable=False, default="")
     # IN is the institute admin. Everyone else is a member until a duty is assigned.
     entity: Mapped[str] = mapped_column(String(8), nullable=False, default="member")
     password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -124,6 +128,24 @@ class CatalogModel(Base):
     )
 
 
+class CatalogDecision(Base):
+    """A typed instrument name the portal has already accepted or refused."""
+
+    __tablename__ = "catalog_decisions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    category_id: Mapped[int] = mapped_column(ForeignKey("categories.id"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    name_key: Mapped[str] = mapped_column(String(160), nullable=False)
+    allowed: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    reason: Mapped[str] = mapped_column(String(400), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("category_id", "name_key", name="catalog_decisions_name_once"),
+    )
+
+
 class CatalogPart(Base):
     __tablename__ = "catalog_parts"
 
@@ -159,6 +181,7 @@ class Equipment(Base):
     # offer: parts can be listed. need: the institute holds it and is asking for a spare.
     record_kind: Mapped[str] = mapped_column(String(16), nullable=False, default="offer", server_default="offer")
     publication_status: Mapped[str] = mapped_column(String(32), nullable=False, default="draft")
+    review_status: Mapped[str] = mapped_column(String(16), nullable=False, default="allowed")
     review_note: Mapped[str] = mapped_column(String(1000), nullable=False, default="")
     reviewed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -180,7 +203,12 @@ class Equipment(Base):
             name="equipment_publication_chk",
         ),
         CheckConstraint("record_kind IN ('offer', 'need')", name="equipment_record_kind_chk"),
+        CheckConstraint(
+            "review_status IN ('pending', 'allowed', 'held', 'refused')",
+            name="equipment_review_chk",
+        ),
         Index("equipment_institution_status", "institution_id", "publication_status"),
+        Index("equipment_directory", "publication_status", "review_status", "offered"),
     )
 
 
@@ -193,6 +221,7 @@ class EquipmentPart(Base):
     catalog_part_id: Mapped[int | None] = mapped_column(ForeignKey("catalog_parts.id"), nullable=True)
     condition_code: Mapped[str] = mapped_column(String(16), nullable=False)
     offered: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=true())
+    offer_kind: Mapped[str] = mapped_column(String(16), nullable=False, default="")
     price_inr: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
 
     __table_args__ = (
@@ -200,6 +229,7 @@ class EquipmentPart(Base):
             "condition_code IN ('working', 'faulty', 'missing')",
             name="equipment_parts_condition_chk",
         ),
+        CheckConstraint("offer_kind IN ('', 'sell', 'donate')", name="equipment_parts_offer_chk"),
     )
 
 
@@ -239,7 +269,7 @@ class PartNeed(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     __table_args__ = (
-        CheckConstraint("status IN ('open', 'withdrawn', 'closed')", name="part_needs_status_chk"),
+        CheckConstraint("status IN ('open', 'withdrawn', 'closed', 'fulfilled')", name="part_needs_status_chk"),
         Index("part_needs_open", "status", "institution_id"),
     )
 
@@ -301,7 +331,10 @@ class Inquiry(Base):
     requesting_institution_id: Mapped[int] = mapped_column(ForeignKey("institutes.id"), nullable=False, index=True)
     requested_by: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
     requester_equipment_id: Mapped[int] = mapped_column(ForeignKey("equipment.id"), nullable=False)
+    need_id: Mapped[int | None] = mapped_column(ForeignKey("part_needs.id"), nullable=True, index=True)
+    equipment_part_id: Mapped[int | None] = mapped_column(ForeignKey("equipment_parts.id"), nullable=True, index=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    close_reason: Mapped[str] = mapped_column(String(40), nullable=False, default="")
     request_note: Mapped[str] = mapped_column(String(1000), nullable=False)
     spare_part_name: Mapped[str] = mapped_column(String(120), nullable=False)
     decision_note: Mapped[str] = mapped_column(String(1000), nullable=False, default="")
@@ -312,10 +345,12 @@ class Inquiry(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "status IN ('institute', 'requested', 'approved', 'refused', 'home_refused')",
+            "status IN ('institute', 'requested', 'approved', 'refused', 'home_refused', 'chosen', 'closed', 'handed_over')",
             name="inquiries_status_chk",
         ),
         Index("inquiries_owner_queue", "equipment_id", "status"),
+        Index("inquiries_need_status", "need_id", "status"),
+        Index("inquiries_requester_status", "requesting_institution_id", "status"),
     )
 
 
@@ -328,6 +363,33 @@ Index(
     sqlite_where=Inquiry.status.in_(("institute", "requested")),
     postgresql_where=Inquiry.status.in_(("institute", "requested")),
 )
+
+
+class OtpChallenge(Base):
+    __tablename__ = "otp_challenges"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    purpose: Mapped[str] = mapped_column(String(16), nullable=False)
+    channel: Mapped[str] = mapped_column(String(8), nullable=False)
+    destination: Mapped[str] = mapped_column(String(160), nullable=False, index=True)
+    code_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class MailJob(Base):
+    __tablename__ = "mail_jobs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    to_address: Mapped[str] = mapped_column(String(160), nullable=False)
+    subject: Mapped[str] = mapped_column(String(200), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class AuditLog(Base):

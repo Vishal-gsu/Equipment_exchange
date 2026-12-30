@@ -155,6 +155,49 @@ def _fill_equipment(db: Session, institute: Institute, admin: User, index: int) 
                 break
         if not added:
             break
+    if "HPLC system" not in names:
+        hplc = next((item for item in CATALOG if item[1] == "HPLC system"), None)
+        if hplc is not None:
+            code, name, _parts, brand, model_name = hplc
+            category = db.scalar(select(Category).where(Category.code == code))
+            catalog = db.scalar(select(CatalogModel).where(CatalogModel.name_key == _fold(name)))
+            if category is not None and catalog is not None:
+                cursor += 1
+                serial = f"{PREFIX.get(institute.name, 'EQ')}-FLEET-{cursor:02d}"
+                listed = Equipment(
+                    institution_id=institute.id,
+                    custodian_user_id=admin.id,
+                    category_id=category.id,
+                    catalog_model_id=catalog.id,
+                    equipment_name=name,
+                    original_brand=brand,
+                    original_model=model_name,
+                    serial_number=serial,
+                    operational_status="down",
+                    working_condition="not_working",
+                    publication_status="approved",
+                    offered=True,
+                    reviewed_by=admin.id,
+                )
+                db.add(listed)
+                db.flush()
+                parts = db.scalars(
+                    select(CatalogPart).where(CatalogPart.catalog_model_id == catalog.id).order_by(CatalogPart.part_name)
+                ).all()
+                for part in parts:
+                    db.add(
+                        EquipmentPart(
+                            equipment_id=listed.id,
+                            part_name=part.part_name,
+                            catalog_part_id=part.id,
+                            condition_code="faulty",
+                            offered=True,
+                            price_inr=_price(part.part_name),
+                        )
+                    )
+                names.add(name)
+                approved.append(listed)
+                changed = True
     return changed
 
 

@@ -59,10 +59,11 @@ export default function RequestDetailPage() {
           {row.decision_note && <p>Reply: {row.decision_note}</p>}
           {row.serial_number && <p>Their serial: {row.serial_number}</p>}
           {row.pdf_id ? (
-            <p><a href={fileUrl(row.pdf_id)}>Datasheet: {row.pdf_name || "Open the document"}</a></p>
+            <p><a href={fileUrl(row.pdf_id)}>Bill or asset record: {row.pdf_name || "Open the document"}</a></p>
           ) : (
-            <p className="gate-quiet">The datasheet is shared after the other institute accepts.</p>
+            <p className="gate-quiet">The bill or asset record stays at the holding institute.</p>
           )}
+          {row.handover === "unconfirmed" && <p className="gate-quiet">Handover is not confirmed.</p>}
           {row.contact.length > 0 ? (
             <section className="gate-section">
               <h2>Contact</h2>
@@ -94,6 +95,32 @@ export default function RequestDetailPage() {
                 Refuse
               </button>
             </div>
+          )}
+          {row.can_choose && (
+            <p className="gate-row-actions">
+              <button className="gate-solid" type="button" onClick={async () => {
+                setError("");
+                try {
+                  await api(`/api/inquiries/${requestId}/choose`, { method: "POST" });
+                  setRow(await api(`/api/requests/${requestId}`));
+                } catch (reason) {
+                  setError(reason.message);
+                }
+              }}>We will take this part</button>
+            </p>
+          )}
+          {row.can_hand_over && (
+            <p className="gate-row-actions">
+              <button className="gate-solid" type="button" onClick={async () => {
+                setError("");
+                try {
+                  await api(`/api/inquiries/${requestId}/handover`, { method: "POST" });
+                  setRow(await api(`/api/requests/${requestId}`));
+                } catch (reason) {
+                  setError(reason.message);
+                }
+              }}>Part handed over</button>
+            </p>
           )}
           <p className="gate-row-actions">
             <button className="gate-line gate-line-danger" type="button" disabled={removing} onClick={removeRequest}>

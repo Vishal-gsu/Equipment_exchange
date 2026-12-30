@@ -37,16 +37,16 @@ function CornerBracket({ pos }) {
         strokeWidth="1"
         strokeLinejoin="miter"
       />
-      {/* Primary orange sci-tech corner bracket */}
+      {/* Primary copper corner bracket */}
       <path
         d="M7.5 31.5V23.5L23.5 7.5H31.5"
-        stroke="#FE7917"
+        stroke="var(--amber)"
         strokeWidth="3"
         strokeLinecap="square"
         strokeLinejoin="miter"
       />
       {/* Secondary outer precision ticks & chamfer tab */}
-      <polygon points="34,2.8 46.5,2.8 43.5,6.3 31,6.3" fill="#FE7917" />
+      <polygon points="34,2.8 46.5,2.8 43.5,6.3 31,6.3" fill="var(--amber)" />
       <path d="M51 4.5H58" stroke="var(--hud-line)" strokeWidth="1.3" strokeLinecap="round" />
       <path d="M4.5 36V44" stroke="var(--hud-line)" strokeWidth="1.3" strokeLinecap="round" />
       <circle cx="9.5" cy="9.5" r="1.4" fill="var(--ink)" />
@@ -106,7 +106,7 @@ export function GateFrame({ header = null, children }) {
         <polygon points="130,60 165,80 165,120 130,140 95,120 95,80" stroke="var(--line)" strokeWidth="1" />
         <polygon points="60,100 95,120 95,160 60,180 25,160 25,120" stroke="var(--line)" strokeWidth="1" />
         <circle cx="95" cy="80" r="2.5" fill="var(--line)" />
-        <circle cx="95" cy="120" r="2.5" fill="#FE7917" />
+        <circle cx="95" cy="120" r="2.5" fill="var(--amber)" />
       </svg>
 
       {/* Opaque Sci-Tech HUD Bezel (masks scrolling content behind edges and corners) */}
@@ -170,9 +170,9 @@ export function GateHeader({ actionHref, actionLabel }) {
           <BrandLogo compact />
         </Link>
         <nav className="gate-nav gate-nav-desktop" aria-label="On this site">
-          <Link href="/#idea">The idea</Link>
-          <Link href="/#why">Why it matters</Link>
-          <Link href="/#path">How it works</Link>
+          <Link href="/#story">The Story</Link>
+          <Link href="/#how">How It Works</Link>
+          <Link href="/#example">Example</Link>
           <Link href="/register">Register</Link>
         </nav>
         <div className="gate-header-end">
@@ -194,9 +194,10 @@ export function GateHeader({ actionHref, actionLabel }) {
       </header>
       {menuOpen && (
         <nav className="gate-mobile-drawer" aria-label="Mobile site navigation">
-          <Link href="/#idea" onClick={() => setMenuOpen(false)}>The idea</Link>
-          <Link href="/#why" onClick={() => setMenuOpen(false)}>Why it matters</Link>
-          <Link href="/#path" onClick={() => setMenuOpen(false)}>How it works</Link>
+          <Link href="/#story" onClick={() => setMenuOpen(false)}>The Story</Link>
+          <Link href="/#how" onClick={() => setMenuOpen(false)}>How It Works</Link>
+          <Link href="/#example" onClick={() => setMenuOpen(false)}>Example</Link>
+          <Link href="/#network" onClick={() => setMenuOpen(false)}>Network</Link>
           <Link href="/register" onClick={() => setMenuOpen(false)}>Register</Link>
         </nav>
       )}
@@ -214,9 +215,10 @@ export function GateFooter() {
         </div>
         <nav className="gate-footer-col" aria-label="Explore">
           <p className="gate-footer-label">Explore</p>
-          <Link href="/#idea">The idea</Link>
-          <Link href="/#why">Why it matters</Link>
-          <Link href="/#path">How it works</Link>
+          <Link href="/#story">The Story</Link>
+          <Link href="/#how">How It Works</Link>
+          <Link href="/#example">Example</Link>
+          <Link href="/#network">Network</Link>
           <Link href="/login">Sign in</Link>
           <Link href="/register">Register</Link>
         </nav>

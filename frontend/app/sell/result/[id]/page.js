@@ -5,6 +5,26 @@ import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { api } from "../../../../lib/api";
 
+function resultCopy(report) {
+  if (report.listed) return null;
+  if (report.review_status === "refused") {
+    return {
+      title: "Not added to the directory",
+      lead: `${report.equipment_name} is saved, but it cannot go into the directory.`,
+    };
+  }
+  if (report.review_status === "held") {
+    return {
+      title: "Held back from the directory",
+      lead: `${report.equipment_name} is saved, but it is not in the directory yet.`,
+    };
+  }
+  return {
+    title: "Waiting for review",
+    lead: `${report.equipment_name} is saved. Matching starts after it is in the directory.`,
+  };
+}
+
 export default function SellResultPage() {
   const params = useParams();
   const [report, setReport] = useState(null);
@@ -19,14 +39,16 @@ export default function SellResultPage() {
   if (!report) return <p className="gate-quiet">Checking who needs these parts…</p>;
 
   const parts = report.part_names.length ? report.part_names.join(", ") : "the parts you offered";
+  const waiting = resultCopy(report);
 
   return (
     <>
       <p className="gate-links"><Link href="/profile">Your profile</Link></p>
-      {!report.listed && (
+      {waiting && (
         <>
-          <h1>Waiting to be listed</h1>
-          <p className="gate-lead">{report.equipment_name} is saved. Matching starts after it is in the directory.</p>
+          <h1>{waiting.title}</h1>
+          <p className="gate-lead">{waiting.lead}</p>
+          {report.review_note && <p>{report.review_note}</p>}
         </>
       )}
       {report.listed && (

@@ -202,6 +202,22 @@ def test_legacy_sqlite_gains_the_open_request_index(tmp_path):
     legacy.dispose()
 
 
+def test_remember_device_keeps_the_cookie_for_thirty_days(client):
+    kept = client.post(
+        "/api/auth/login",
+        json={"email": "meera@northshore.example", "password": DEMO_PASSWORD, "remember": True},
+    )
+    assert kept.status_code == 200, kept.text
+    assert "max-age=2592000" in kept.headers["set-cookie"].lower()
+    client.cookies.clear()
+    brief = client.post(
+        "/api/auth/login",
+        json={"email": "meera@northshore.example", "password": DEMO_PASSWORD},
+    )
+    assert brief.status_code == 200, brief.text
+    assert "max-age" not in brief.headers["set-cookie"].lower()
+
+
 def test_production_refuses_sqlite_and_a_default_secret(monkeypatch):
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("SEED_DEMO", "false")

@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import FieldLabel from "../../components/FieldLabel";
 import { api, clearDevActor, notifyActor } from "../../lib/api";
 
 export default function JoinPage() {
@@ -43,9 +44,9 @@ export default function JoinPage() {
         <form className="gate-form" onSubmit={submit}>
           {error && <p className="gate-error" role="alert">{error}</p>}
           {!token && <p className="gate-error">This invite link is missing its token.</p>}
-          <label htmlFor="join-password">Password</label>
+          <FieldLabel htmlFor="join-password" required>Password</FieldLabel>
           <input id="join-password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} required autoComplete="new-password" />
-          <label htmlFor="join-confirm">Repeat password</label>
+          <FieldLabel htmlFor="join-confirm" required>Repeat password</FieldLabel>
           <input id="join-confirm" type="password" value={confirm} onChange={(event) => setConfirm(event.target.value)} required autoComplete="new-password" />
           <button className="gate-solid" type="submit" disabled={!token}>Join</button>
         </form>

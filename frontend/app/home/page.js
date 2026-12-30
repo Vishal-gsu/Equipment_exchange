@@ -23,6 +23,7 @@ export default function HomePage() {
   const [rows, setRows] = useState(null);
   const [needs, setNeeds] = useState([]);
   const [board, setBoard] = useState([]);
+  const [figures, setFigures] = useState(null);
   const [removing, setRemoving] = useState(0);
   const [error, setError] = useState("");
 
@@ -40,6 +41,7 @@ export default function HomePage() {
     api("/api/directory").then(setRows).catch((reason) => setError(reason.message));
     api("/api/needs").then(setNeeds).catch(() => setNeeds([]));
     api("/api/matches").then(setBoard).catch(() => setBoard([]));
+    if (actor.can_review) api("/api/admin/summary").then(setFigures).catch(() => setFigures(null));
   }, [actor]);
 
   const needle = q.trim().toLowerCase();
@@ -104,8 +106,19 @@ export default function HomePage() {
           <Link className="gate-stat-pill" href={askedHref}>
             <span>{asked.length} Asked for</span>
           </Link>
+          {actor.can_review && <Link className="gate-stat-pill" href="/admin">Figures</Link>}
+          {actor.can_operate && <Link className="gate-stat-pill" href="/operator">Portal listings</Link>}
         </div>
       </div>
+
+      {figures && (
+        <div className="gate-kpis">
+          <article><strong>{figures.institute.listed_instruments}</strong><span>Listed instruments</span></article>
+          <article><strong>{figures.institute.open_spare_asks}</strong><span>Open spare asks</span></article>
+          <article><strong>{figures.institute.requests_sent.waiting}</strong><span>Requests waiting</span></article>
+          <article><strong>{figures.institute.requests_sent.accepted}</strong><span>Requests accepted</span></article>
+        </div>
+      )}
 
       {error && <p className="gate-error">{error}</p>}
 

@@ -178,3 +178,137 @@ def test_suggest_without_a_key_does_not_call_out(client, monkeypatch):
     assert response.json()["configured"] is False
     assert response.json()["called"] is False
     assert response.json()["id"] is None
+
+
+def test_catalog_lookup_finds_a_known_instrument_without_the_model(client, monkeypatch):
+    def fail(_system, _user):
+        raise AssertionError("The model was called.")
+
+    monkeypatch.setattr("app.llm.complete_json", fail)
+    categories = client.get("/api/categories").json()
+    category_id = _category(categories, "Spectroscopy")
+    headers = as_user(client, "meera@northshore.example")
+    found = client.get(f"/api/catalog/lookup?category_id={category_id}&name=HPLC system", headers=headers)
+    assert found.status_code == 200, found.text
+    body = found.json()
+    assert body["exact"]["name"] == "HPLC system"
+    assert "Pump seal" in [part["part_name"] for part in body["exact"]["parts"]]
+    missing = client.get(f"/api/catalog/lookup?category_id={category_id}&name=tv remote", headers=headers)
+    assert missing.status_code == 200, missing.text
+    assert missing.json()["exact"] is None
+    assert missing.json()["matches"] == []
+
+
+def test_prepare_uses_catalog_parts_without_the_model(client, monkeypatch):
+    def fail(_system, _user):
+        raise AssertionError("The model was called.")
+
+    monkeypatch.setattr("app.llm.complete_json", fail)
+    categories = client.get("/api/categories").json()
+    category_id = _category(categories, "Spectroscopy")
+    headers = as_user(client, "meera@northshore.example")
+    names = client.get(f"/api/catalog/names?category_id={category_id}", headers=headers)
+    assert names.status_code == 200, names.text
+    assert any(item["name"] == "HPLC system" for item in names.json())
+    prepared = client.post(
+        "/api/catalog/prepare",
+        headers=headers,
+        json={"category_id": category_id, "name": "HPLC system", "brand": "Agilent", "model": "1260"},
+    )
+    assert prepared.status_code == 200, prepared.text
+    body = prepared.json()
+    assert body["allowed"] is True
+    assert body["known"] is True
+    assert body["called"] is False
+    assert "Pump seal" in [part["part_name"] for part in body["instrument"]["parts"]]
+
+
+def test_prepare_refuses_a_new_name_in_one_call(client, monkeypatch):
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    calls = {"n": 0}
+
+    def fake(_system, user):
+        calls["n"] += 1
+        assert "tv remote" in user.lower()
+        assert "2342" not in user
+        return {"allow": False, "reason": "A TV remote is not a lab instrument.", "parts": []}
+
+    monkeypatch.setattr("app.llm.complete_json", fake)
+    categories = client.get("/api/categories").json()
+    category_id = _category(categories, "Other scientific R and D")
+    headers = as_user(client, "meera@northshore.example")
+    first = client.post(
+        "/api/catalog/prepare",
+        headers=headers,
+        json={"category_id": category_id, "name": "tv remote", "brand": "Samsung", "model": "TV"},
+    )
+    assert first.status_code == 200, first.text
+    assert first.json()["allowed"] is False
+    assert first.json()["called"] is True
+    second = client.post(
+        "/api/catalog/prepare",
+        headers=headers,
+        json={"category_id": category_id, "name": "TV remote", "brand": "Samsung", "model": "TV"},
+    )
+    assert second.status_code == 200, second.text
+    assert second.json()["allowed"] is False
+    assert second.json()["called"] is False
+    assert calls["n"] == 1
+    blocked = client.post(
+        "/api/equipment",
+        headers=as_user(client, "kabir@southridge.example"),
+        json={
+            "category_id": category_id,
+            "equipment_name": "tv remote",
+            "original_brand": "Samsung",
+            "original_model": "TV",
+            "serial_number": "SR-REMOTE-1",
+            "operational_status": "down",
+            "working_condition": "not_working",
+            "parts": [{"part_name": "Battery", "condition_code": "working", "offered": True, "price_inr": 200}],
+        },
+    )
+    assert blocked.status_code == 400
+    names = client.get(f"/api/catalog/names?category_id={category_id}", headers=headers).json()
+    assert all(item["name"].lower() != "tv remote" for item in names)
+
+
+def test_prepare_keeps_parts_for_an_allowed_new_instrument(client, monkeypatch):
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    calls = {"n": 0}
+
+    def fake(_system, _user):
+        calls["n"] += 1
+        return {"allow": True, "reason": "Lab diffractometer.", "parts": ["X-ray tube", "Detector"]}
+
+    monkeypatch.setattr("app.llm.complete_json", fake)
+    categories = client.get("/api/categories").json()
+    category_id = _category(categories, "Diffraction")
+    headers = as_user(client, "meera@northshore.example")
+    first = client.post(
+        "/api/catalog/prepare",
+        headers=headers,
+        json={"category_id": category_id, "name": "Benchtop diffractometer", "brand": "Local", "model": "BD-1"},
+    )
+    assert first.status_code == 200, first.text
+    assert first.json()["allowed"] is True
+    assert first.json()["known"] is False
+    assert first.json()["called"] is True
+    assert [part["part_name"] for part in first.json()["instrument"]["parts"]] == ["Detector", "X-ray tube"]
+    second = client.post(
+        "/api/catalog/prepare",
+        headers=headers,
+        json={"category_id": category_id, "name": "Benchtop diffractometer", "brand": "Local", "model": "BD-1"},
+    )
+    assert second.status_code == 200, second.text
+    assert second.json()["known"] is True
+    assert second.json()["called"] is False
+    assert calls["n"] == 1
+
+
+def test_color_lab_stays_off_unless_development_asks_for_it(client, monkeypatch):
+    monkeypatch.setenv("COLOR_LAB", "true")
+    monkeypatch.setenv("APP_ENV", "development")
+    assert client.get("/api/dev/ui").json() == {"color_lab": True}
+    monkeypatch.setenv("APP_ENV", "production")
+    assert client.get("/api/dev/ui").json() == {"color_lab": False}

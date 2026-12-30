@@ -129,11 +129,31 @@ def ensure_schema(bind: Engine | Connection | None = None) -> None:
     inquiry_columns = _column_names(target, "inquiries")
     if inquiry_columns and "removed_at" not in inquiry_columns:
         statements.append("ALTER TABLE inquiries ADD COLUMN removed_at DATETIME")
+    if inquiry_columns and "need_id" not in inquiry_columns:
+        statements.append("ALTER TABLE inquiries ADD COLUMN need_id INTEGER")
+    if inquiry_columns and "equipment_part_id" not in inquiry_columns:
+        statements.append("ALTER TABLE inquiries ADD COLUMN equipment_part_id INTEGER")
+    if inquiry_columns and "close_reason" not in inquiry_columns:
+        statements.append("ALTER TABLE inquiries ADD COLUMN close_reason VARCHAR(40) NOT NULL DEFAULT ''")
+    if institutes:
+        if "address" not in institutes:
+            statements.append("ALTER TABLE institutes ADD COLUMN address VARCHAR(240) NOT NULL DEFAULT ''")
+        if "city" not in institutes:
+            statements.append("ALTER TABLE institutes ADD COLUMN city VARCHAR(80) NOT NULL DEFAULT ''")
+        if "state" not in institutes:
+            statements.append("ALTER TABLE institutes ADD COLUMN state VARCHAR(80) NOT NULL DEFAULT ''")
+    if users and "position" not in users:
+        statements.append("ALTER TABLE users ADD COLUMN position VARCHAR(120) NOT NULL DEFAULT ''")
+    if equipment_columns and "review_status" not in equipment_columns:
+        statements.append("ALTER TABLE equipment ADD COLUMN review_status VARCHAR(16) NOT NULL DEFAULT 'allowed'")
+    if part_columns and "offer_kind" not in part_columns:
+        statements.append("ALTER TABLE equipment_parts ADD COLUMN offer_kind VARCHAR(16) NOT NULL DEFAULT ''")
     file_columns = _column_names(target, "equipment_files")
     if file_columns and "extracted_text" not in file_columns:
         statements.append("ALTER TABLE equipment_files ADD COLUMN extracted_text TEXT NOT NULL DEFAULT ''")
     if statements:
         _run(target, statements)
+    _widen_checks(target)
     if "record_kind" in _column_names(target, "equipment"):
         offered = "FALSE" if target.dialect.name == "postgresql" else "0"
         _run(
@@ -145,6 +165,33 @@ def ensure_schema(bind: Engine | Connection | None = None) -> None:
             ],
         )
     _ensure_indexes(target)
+
+
+def _widen_checks(bind: Engine | Connection) -> None:
+    """Existing databases keep the old status checks until they are replaced."""
+    if bind.dialect.name != "postgresql":
+        return
+    statements = [
+        "ALTER TABLE inquiries DROP CONSTRAINT IF EXISTS inquiries_status_chk",
+        "ALTER TABLE inquiries ADD CONSTRAINT inquiries_status_chk CHECK (status IN ('institute', 'requested', 'approved', 'refused', 'home_refused', 'chosen', 'closed', 'handed_over'))",
+        "ALTER TABLE part_needs DROP CONSTRAINT IF EXISTS part_needs_status_chk",
+        "ALTER TABLE part_needs ADD CONSTRAINT part_needs_status_chk CHECK (status IN ('open', 'withdrawn', 'closed', 'fulfilled'))",
+    ]
+    if "review_status" in _column_names(bind, "equipment"):
+        statements.extend(
+            [
+                "ALTER TABLE equipment DROP CONSTRAINT IF EXISTS equipment_review_chk",
+                "ALTER TABLE equipment ADD CONSTRAINT equipment_review_chk CHECK (review_status IN ('pending', 'allowed', 'held', 'refused'))",
+            ]
+        )
+    if "offer_kind" in _column_names(bind, "equipment_parts"):
+        statements.extend(
+            [
+                "ALTER TABLE equipment_parts DROP CONSTRAINT IF EXISTS equipment_parts_offer_chk",
+                "ALTER TABLE equipment_parts ADD CONSTRAINT equipment_parts_offer_chk CHECK (offer_kind IN ('', 'sell', 'donate'))",
+            ]
+        )
+    _run(bind, statements)
 
 
 def _sql_bool(bind: Engine | Connection, value: bool) -> str:

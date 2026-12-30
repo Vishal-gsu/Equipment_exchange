@@ -1,4 +1,5 @@
 import logging
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -95,6 +96,11 @@ def create_app() -> FastAPI:
                 (time.perf_counter() - started) * 1000,
                 request_id,
             )
+        if request.method in {"POST", "PATCH", "PUT", "DELETE"}:
+            from app.mail import deliver_mail_jobs, mail_configured
+
+            if mail_configured():
+                threading.Thread(target=deliver_mail_jobs, daemon=True).start()
         return response
 
     if settings.trusted_hosts:

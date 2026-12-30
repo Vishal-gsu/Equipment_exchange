@@ -215,7 +215,10 @@ def test_mail_sends_when_smtp_is_configured(client, monkeypatch):
             sent["login"] = user
 
         def send_message(self, message):
-            sent["body"] = message.get_content()
+            part = message.get_body(preferencelist=("plain",))
+            body = part.get_content() if part is not None else message.get_content()
+            sent.setdefault("bodies", []).append(body)
+            sent["body"] = body
 
     monkeypatch.setattr("app.mail.smtplib.SMTP", FakeSMTP)
     categories = client.get("/api/categories").json()
@@ -238,11 +241,11 @@ def test_mail_sends_when_smtp_is_configured(client, monkeypatch):
     notices = client.get("/api/notices", headers=as_user(client, "meera@northshore.example")).json()
     mailed = next(item for item in notices if item["part_name"] == "Mail valve")
     assert mailed["sent"] is True
-    assert "Mail valve" in sent["body"]
-    assert "does not certify fit or safety" in sent["body"]
-    assert "SR-MAIL-VALVE" not in sent["body"]
-    assert "NS-NEED-MAIL" not in sent["body"]
-    assert "9800000001" not in sent["body"]
+    mailed_body = next(body for body in sent["bodies"] if "Mail valve" in body)
+    assert "does not certify fit or safety" in mailed_body
+    assert "SR-MAIL-VALVE" not in mailed_body
+    assert "NS-NEED-MAIL" not in mailed_body
+    assert "9800000001" not in mailed_body
 
 
 def test_withdraw_drops_the_request_from_matches(client):

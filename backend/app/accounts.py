@@ -86,14 +86,21 @@ def authenticate(db: Session, email: str, password: str) -> User:
     return user
 
 
-def start_session(db: Session, user: User) -> str:
+def set_password(db: Session, user: User, password: str) -> None:
+    check_password_rules(password)
+    user.password_hash = hash_password(password)
+    db.flush()
+
+
+def start_session(db: Session, user: User, remember: bool = False) -> str:
     raw = new_token()
     now = utcnow()
+    hours = 24 * 30 if remember else get_settings().session_hours
     db.add(
         AuthSession(
             user_id=user.id,
             token_hash=hash_token(raw),
-            expires_at=now + timedelta(hours=get_settings().session_hours),
+            expires_at=now + timedelta(hours=hours),
             last_seen_at=now,
         )
     )
@@ -175,16 +182,34 @@ def ensure_operator(db: Session) -> None:
     db.flush()
 
 
-def register_institute(db: Session, *, institute_name: str, email: str, password: str) -> User:
-    address = normalize_email(email)
-    return bootstrap_institute(
+def register_institute(
+    db: Session,
+    *,
+    institute_name: str,
+    email: str,
+    password: str,
+    address: str = "",
+    city: str = "",
+    state: str = "",
+    display_name: str = "",
+    position: str = "",
+    phone: str = "",
+) -> User:
+    email_address = normalize_email(email)
+    person = (display_name or "").strip() or name_from_email(email_address)
+    user = bootstrap_institute(
         db,
         institute_name=institute_name,
-        email=address,
-        display_name=name_from_email(address),
-        phone="",
+        email=email_address,
+        display_name=person,
+        phone=phone,
         password=password,
+        address=address,
+        city=city,
+        state=state,
+        position=position,
     )
+    return user
 
 
 def bootstrap_institute(
@@ -195,9 +220,13 @@ def bootstrap_institute(
     display_name: str,
     phone: str,
     password: str,
+    address: str = "",
+    city: str = "",
+    state: str = "",
+    position: str = "",
 ) -> User:
     check_password_rules(password)
-    address = normalize_email(email)
+    email_address = normalize_email(email)
     name = (institute_name or "").strip()
     person_name = (display_name or "").strip()
     if len(name) < 2 or len(name) > 160:
@@ -206,16 +235,22 @@ def bootstrap_institute(
         raise RuleError("invalid", "Enter the admin's name.")
     if db.scalar(select(Institute.id).where(func.lower(Institute.name) == name.lower())):
         raise RuleError("already", "An institute with that name already exists.")
-    if db.scalar(select(User.id).where(func.lower(User.email) == address)):
+    if db.scalar(select(User.id).where(func.lower(User.email) == email_address)):
         raise RuleError("already", "That email already has an account.")
-    institute = Institute(name=name)
+    institute = Institute(
+        name=name,
+        address=(address or "").strip()[:240],
+        city=(city or "").strip()[:80],
+        state=(state or "").strip()[:80],
+    )
     db.add(institute)
     db.flush()
     user = User(
         institute_id=institute.id,
-        email=address,
+        email=email_address,
         display_name=person_name,
         phone=(phone or "").strip()[:40],
+        position=(position or "").strip()[:120],
         entity="IN",
         password_hash=hash_password(password),
         is_active=True,
@@ -228,7 +263,7 @@ def bootstrap_institute(
         "institute.bootstrap",
         "institute",
         institute.id,
-        {"email": address},
+        {"email": email_address},
     )
     return user
 
