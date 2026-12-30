@@ -327,8 +327,7 @@ def test_three_day_handover_reminder_stays_and_does_not_expire_the_accept(client
     del listed, need
 
 
-def test_current_resend_rule_after_expiry_is_the_open_waiting_check(client):
-    """Observe whether an expired request can be sent again. Do not treat this as a product decision."""
+def test_expired_request_can_be_sent_again_from_directory_and_match_board(client):
     listed, need, asked = _open_request(
         client,
         serial_listing="SR-EXP-AGAIN",
@@ -339,9 +338,12 @@ def test_current_resend_rule_after_expiry_is_the_open_waiting_check(client):
     _backdate(asked["id"], days=15)
     expired = client.get(f"/api/requests/{asked['id']}", headers=as_user(client, "meera@northshore.example")).json()
     assert expired["status"] == "expired"
+    assert expired["can_ask_again"] is True
     board = client.get(f"/api/matches/{need['id']}", headers=as_user(client, "meera@northshore.example")).json()
     card = next(item for item in board["matches"] if item["equipment_id"] == listed["id"])
     assert card["request_status"] == "expired"
+    listing = client.get(f"/api/directory/{listed['id']}", headers=as_user(client, "meera@northshore.example"))
+    assert listing.status_code == 200, listing.text
     again = client.post(
         f"/api/directory/{listed['id']}/requests",
         headers=as_user(client, "meera@northshore.example"),
@@ -352,9 +354,10 @@ def test_current_resend_rule_after_expiry_is_the_open_waiting_check(client):
             "need_id": need["id"],
         },
     )
-    # Current create_inquiry only blocks institute/requested rows, so the API accepts a new ask.
-    # Whether that should stay allowed is still an open product point.
     assert again.status_code == 200, again.text
     assert again.json()["id"] != asked["id"]
     assert again.json()["status"] == "requested"
-    assert expired["can_ask_again"] is False
+    board = client.get(f"/api/matches/{need['id']}", headers=as_user(client, "meera@northshore.example")).json()
+    card = next(item for item in board["matches"] if item["equipment_id"] == listed["id"])
+    assert card["request_status"] == "requested"
+    assert card["request_id"] == again.json()["id"]

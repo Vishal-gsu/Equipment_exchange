@@ -1116,7 +1116,7 @@ def _inquiry_view(db: Session, actor: dict, row: Inquiry) -> dict:
         "can_decide": incoming and row.status == "requested" and is_manager(actor["roles"]),
         "can_choose": (not incoming) and row.status == "approved",
         "can_hand_over": incoming and row.status in ("approved", "chosen") and is_manager(actor["roles"]),
-        "can_ask_again": row.status in ("approved", "refused", "home_refused", "closed"),
+        "can_ask_again": row.status in ("approved", "refused", "home_refused", "closed", "expired"),
     }
 
 
@@ -2161,7 +2161,7 @@ def _request_states(db: Session, institution_id: int) -> dict:
         select(Inquiry).where(
             Inquiry.requesting_institution_id == institution_id,
             Inquiry.removed_at.is_(None),
-        )
+        ).order_by(Inquiry.id)
     ).all()
     found = {}
     for row in rows:

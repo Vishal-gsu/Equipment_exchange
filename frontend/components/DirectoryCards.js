@@ -107,7 +107,7 @@ export function MatchOffer({ item, rail = false, busy = false, onRequest, onChoo
         <p className="gate-quiet">{item.decision_note}</p>
       ) : null}
       <div className="gate-row-actions">
-        {(!item.request_status || item.request_status === "refused" || item.request_status === "home_refused" || item.request_status === "closed") && onRequest ? (
+        {(!item.request_status || item.request_status === "refused" || item.request_status === "home_refused" || item.request_status === "closed" || item.request_status === "expired") && onRequest ? (
           <button className="gate-solid" type="button" disabled={busy} onClick={() => onRequest(item)}>
             Request this spare
           </button>

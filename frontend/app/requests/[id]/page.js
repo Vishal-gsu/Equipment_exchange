@@ -65,7 +65,7 @@ export default function RequestDetailPage() {
           )}
           {row.handover === "unconfirmed" && <p className="gate-quiet">Contact is shared. Handover is not confirmed, so this is not a completed transfer.</p>}
           {row.handover === "handed_over" && <p className="gate-quiet">The holding institute confirmed handover. That confirmation is the completed transfer.</p>}
-          {row.status === "expired" && <p className="gate-quiet">This request expired after 14 days with no reply.</p>}
+          {row.status === "expired" && <p className="gate-quiet">This request expired after 14 days with no reply. You can ask again from Matches or the directory listing.</p>}
           {row.contact.length > 0 ? (
             <section className="gate-section">
               <h2>Contact</h2>
@@ -84,7 +84,7 @@ export default function RequestDetailPage() {
                 ))}
               </div>
             </section>
-          ) : (
+          ) : row.status === "expired" ? null : (
             <p className="gate-quiet">Contact is shared after this request is accepted. That sharing is permission to get in touch, not a completed transfer.</p>
           )}
           {row.can_release && (
