@@ -63,10 +63,17 @@ export default function RequestDetailPage() {
           ) : (
             <p className="gate-quiet">The bill or asset record stays at the holding institute.</p>
           )}
-          {row.handover === "unconfirmed" && <p className="gate-quiet">Handover is not confirmed.</p>}
+          {row.handover === "unconfirmed" && <p className="gate-quiet">Contact is shared. Handover is not confirmed, so this is not a completed transfer.</p>}
+          {row.handover === "handed_over" && <p className="gate-quiet">The holding institute confirmed handover. That confirmation is the completed transfer.</p>}
+          {row.status === "expired" && <p className="gate-quiet">This request expired after 14 days with no reply.</p>}
           {row.contact.length > 0 ? (
             <section className="gate-section">
               <h2>Contact</h2>
+              <p className="gate-quiet">
+                {row.handover === "handed_over"
+                  ? "These details were shared as contact permission. Handover is the completed transfer."
+                  : "These details are shared as contact permission. They do not mean the part has been transferred."}
+              </p>
               <div className="gate-cards">
                 {row.contact.map((person) => (
                   <article key={person.email} className="gate-card">
@@ -78,7 +85,7 @@ export default function RequestDetailPage() {
               </div>
             </section>
           ) : (
-            <p className="gate-quiet">Contact is shared after this request is accepted.</p>
+            <p className="gate-quiet">Contact is shared after this request is accepted. That sharing is permission to get in touch, not a completed transfer.</p>
           )}
           {row.can_release && (
             <div className="gate-row-actions">
