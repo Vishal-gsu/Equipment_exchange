@@ -43,8 +43,8 @@ function MatchBoard() {
   return (
     <>
       <h1>Matches</h1>
-      <p className="gate-lead">Each card is an instrument you hold and the spare it needs. Open a card to see every institute that listed that spare, with the price.</p>
-      <p className="gate-quiet">A match does not certify fit or safety. Remove a request when it is accepted, refused, or no longer needed.</p>
+      <p className="gate-lead">Each card is an instrument you hold and the spare it needs. Open a card to see exact matches, and any possible match on a different instrument.</p>
+      <p className="gate-quiet">An exact match is the same catalog instrument and the same catalog part. A possible match needs a technical check. A match does not certify fit or safety.</p>
       {error && <p className="gate-error">{error}</p>}
       {board && board.length === 0 && (
         <p className="gate-quiet">You have no open spare yet. <Link href="/buy">Buy a spare</Link> and it shows here.</p>
