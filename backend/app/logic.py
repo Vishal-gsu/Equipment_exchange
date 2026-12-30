@@ -15,6 +15,7 @@ from decimal import Decimal
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from app.llm_log import input_key, record_llm_call
 from app.mail import deliver_unsent, mail_configured
 from app.models import (
     AuditLog,
@@ -609,33 +610,63 @@ def _admit_for_directory(db: Session, actor: dict | None, row: Equipment, wanted
         row.review_note = ""
         row.publication_status = "approved"
         _store_decision(db, row.category_id, row.equipment_name, True, "Already in the catalog.")
+        record_llm_call(
+            db,
+            purpose="listing_review",
+            key=input_key("catalog", row.category_id, fold_match(row.equipment_name)),
+            reused=True,
+        )
         return
     _review_for_directory(db, actor, row)
 
 
-def _review_for_directory(db: Session, actor: dict | None, row: Equipment) -> None:
-    from app.review import review_listing
-
+def _review_fields(db: Session, row: Equipment) -> dict:
     category = db.get(Category, row.category_id)
-    parts = [part["part_name"] for part in _parts(db, row.id)]
-    photo = _latest_file(db, row.id, "image") is not None
-    result = review_listing(
-        category=category.name if category else "",
-        name=row.equipment_name,
-        brand=row.original_brand,
-        model=row.original_model,
-        parts=parts,
-        photo=photo,
-    )
+    return {
+        "category": category.name if category else "",
+        "name": row.equipment_name,
+        "brand": row.original_brand,
+        "model": row.original_model,
+        "parts": [part["part_name"] for part in _parts(db, row.id)],
+        "photo": _latest_file(db, row.id, "image") is not None,
+    }
+
+
+def _apply_stored_review(row: Equipment) -> None:
+    if row.review_status == "allowed":
+        row.publication_status = "approved"
+        return
+    row.publication_status = "draft"
+
+
+def _review_for_directory(db: Session, actor: dict | None, row: Equipment) -> None:
+    from app.review import listing_fingerprint, review_listing
+
+    fields = _review_fields(db, row)
+    fingerprint = listing_fingerprint(**fields)
+    key = input_key("review", row.id, fingerprint)
+    if row.review_fingerprint == fingerprint and row.review_status in {"allowed", "held", "refused"}:
+        record_llm_call(db, purpose="listing_review", key=key, reused=True)
+        _apply_stored_review(row)
+        return
+    from app.llm import configured
+
+    called = configured()
+    result = review_listing(**fields)
+    if called:
+        record_llm_call(db, purpose="listing_review", key=key, reused=False)
     verdict = result["verdict"]
     row.review_note = result.get("reason") or ""
     if verdict == "allow":
         row.review_status = "allowed"
         row.publication_status = "approved"
+        row.review_fingerprint = fingerprint
         _store_decision(db, row.category_id, row.equipment_name, True, row.review_note or "Allowed for the directory.")
         return
     row.publication_status = "draft"
     row.review_status = {"pending": "pending", "hold": "held", "refuse": "refused"}.get(verdict, "held")
+    if row.review_status in {"held", "refused"}:
+        row.review_fingerprint = fingerprint
     if row.review_status == "refused":
         _store_decision(db, row.category_id, row.equipment_name, False, row.review_note or "This equipment is not listed on this portal.")
     if actor is not None:
@@ -658,7 +689,7 @@ def _review_for_directory(db: Session, actor: dict | None, row: Equipment) -> No
             subject, text, html = listing_review_copy(
                 verdict=row.review_status,
                 instrument=row.equipment_name,
-                parts=", ".join(parts) or "the listed parts",
+                parts=", ".join(fields["parts"]) or "the listed parts",
                 reason=row.review_note,
                 link=public_link("/profile"),
             )
@@ -1781,6 +1812,7 @@ def _suggest_matches(db: Session, equipment: Equipment, offered_parts: list[Equi
         select(PartNeed).where(PartNeed.status == "open", PartNeed.institution_id != equipment.institution_id)
     ).all()
     candidates = []
+    reused_pairs = 0
     for need in needs:
         held = db.get(Equipment, need.equipment_id)
         if held is None or held.category_id != equipment.category_id:
@@ -1792,10 +1824,18 @@ def _suggest_matches(db: Session, equipment: Equipment, offered_parts: list[Equi
             )
         )
         if seen:
+            reused_pairs += 1
             continue
         candidates.append((need, held))
     candidates = candidates[:30]
     if not candidates:
+        if reused_pairs:
+            record_llm_call(
+                db,
+                purpose="match_suggestion",
+                key=input_key("suggestion", equipment.id),
+                reused=True,
+            )
         return
     lines = [f"{need.id} | {held.equipment_name} | {need.part_name}" for need, held in candidates]
     offered = ", ".join(part.part_name for part in offered_parts)
@@ -1812,8 +1852,20 @@ def _suggest_matches(db: Session, equipment: Equipment, offered_parts: list[Equi
             + "\n".join(lines)
             + '\nReturn {"need_ids": []} containing only ids that are the same kind of instrument and the same spare part. Spelling differences count. Different instruments do not.',
         )
+        record_llm_call(
+            db,
+            purpose="match_suggestion",
+            key=input_key("suggestion", equipment.id, *[need.id for need, _held in candidates]),
+            reused=False,
+        )
     except Exception:
         logger.exception("suggestion skipped")
+        record_llm_call(
+            db,
+            purpose="match_suggestion",
+            key=input_key("suggestion", equipment.id, *[need.id for need, _held in candidates]),
+            reused=False,
+        )
         return
     allowed = {need.id for need, _held in candidates}
     raw_ids = data.get("need_ids") if isinstance(data, dict) else []
@@ -1961,7 +2013,9 @@ def prepare_catalog(db: Session, category_id: int, name: str, brand: str = "", m
     if category is None or len(typed) < 2:
         raise RuleError("invalid", "Choose a category and name the instrument.")
     decided = _decision(db, category_id, typed)
+    prepare_key = input_key("prepare", category_id, fold_match(typed))
     if decided is not None and not decided.allowed:
+        record_llm_call(db, purpose="catalog_prepare", key=prepare_key, reused=True)
         return {
             "allowed": False,
             "known": False,
@@ -1991,6 +2045,7 @@ def prepare_catalog(db: Session, category_id: int, name: str, brand: str = "", m
         if decided is None:
             _store_decision(db, category_id, exact.name, True, "Already in the catalog.")
         view = _catalog_view(db, exact)
+        record_llm_call(db, purpose="catalog_prepare", key=prepare_key, reused=True)
         return {
             "allowed": True,
             "known": True,
@@ -2012,8 +2067,10 @@ def prepare_catalog(db: Session, category_id: int, name: str, brand: str = "", m
         from app.prompts import PREPARE_SYSTEM, prepare_user
 
         data = complete_json(PREPARE_SYSTEM, prepare_user(category.name, typed, brand.strip(), model.strip()))
+        record_llm_call(db, purpose="catalog_prepare", key=prepare_key, reused=False)
     except Exception as exc:
         logger.exception("instrument prepare failed")
+        record_llm_call(db, purpose="catalog_prepare", key=prepare_key, reused=False)
         raise RuleError("invalid", "This instrument could not be checked. Try Next again.") from exc
     reason = str(data.get("reason") or "").strip()[:400]
     if not _allow_flag(data.get("allow")):
@@ -2055,10 +2112,25 @@ def suggest_catalog(db: Session, category_id: int, name: str) -> dict:
             CatalogModel.name_key == fold_match(typed),
         )
     )
+    suggest_key = input_key("suggest", category_id, fold_match(typed))
+    decided = _decision(db, category_id, typed)
+    if decided is not None and not decided.allowed:
+        record_llm_call(db, purpose="catalog_suggest", key=suggest_key, reused=True)
+        return {
+            "id": None,
+            "name": typed,
+            "category_id": category_id,
+            "parts": [],
+            "configured": configured(),
+            "called": False,
+            "allowed": False,
+            "reason": decided.reason or "This equipment is not listed on this portal.",
+        }
     if existing is not None:
         view = _catalog_view(db, existing)
         view["configured"] = configured()
         view["called"] = False
+        record_llm_call(db, purpose="catalog_suggest", key=suggest_key, reused=True)
         return view
     if not configured():
         return {"id": None, "name": typed, "category_id": category_id, "parts": [], "configured": False, "called": False}
@@ -2066,8 +2138,10 @@ def suggest_catalog(db: Session, category_id: int, name: str) -> dict:
         from app.prompts import CATALOG_SYSTEM, catalog_user
 
         data = complete_json(CATALOG_SYSTEM, catalog_user(category.name, typed))
+        record_llm_call(db, purpose="catalog_suggest", key=suggest_key, reused=False)
     except Exception as exc:
         logger.exception("catalog suggestion failed")
+        record_llm_call(db, purpose="catalog_suggest", key=suggest_key, reused=False)
         raise RuleError("invalid", "The part list could not be prepared. You can add the parts yourself.") from exc
     canonical = str(data.get("name") or typed).strip()[:160] or typed
     model = CatalogModel(category_id=category_id, name=canonical, name_key=fold_match(typed)[:160])
@@ -2804,23 +2878,30 @@ def operator_review(db: Session, actor: dict, equipment_id: int, action: str, re
     row = db.get(Equipment, equipment_id)
     if row is None or row.record_kind != "offer":
         raise RuleError("missing", "That listing is not on the portal.")
+    from app.review import listing_fingerprint
+
+    fingerprint = listing_fingerprint(**_review_fields(db, row))
     if action == "allow":
         row.review_status = "allowed"
         row.publication_status = "approved"
         row.review_note = reason.strip()[:400]
+        row.review_fingerprint = fingerprint
         announce_listing(db, row)
     elif action == "hold":
         row.review_status = "held"
         row.publication_status = "draft"
         row.review_note = reason.strip()[:400] or "Held by the portal operator."
+        row.review_fingerprint = fingerprint
     elif action == "remove":
         row.review_status = "refused"
         row.publication_status = "rejected"
         row.review_note = reason.strip()[:400] or "Removed by the portal operator."
+        row.review_fingerprint = fingerprint
     elif action == "restore":
         row.review_status = "allowed"
         row.publication_status = "approved"
         row.review_note = reason.strip()[:400]
+        row.review_fingerprint = fingerprint
         announce_listing(db, row)
     else:
         raise RuleError("invalid", "Allow, hold, remove, or restore this listing.")

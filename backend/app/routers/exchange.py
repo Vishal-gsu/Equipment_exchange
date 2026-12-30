@@ -267,9 +267,9 @@ def llm_ready(actor: dict = Depends(signed_in)):
 
 
 @router.post("/api/llm/check")
-def llm_check(body: LlmCheckIn, actor: dict = Depends(signed_in)):
+def llm_check(body: LlmCheckIn, db: Session = Depends(get_db), actor: dict = Depends(signed_in)):
     del actor
-    return llm_status(body.ping)
+    return llm_status(body.ping, db)
 
 
 @router.get("/api/notifications")

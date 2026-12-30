@@ -148,6 +148,8 @@ def ensure_schema(bind: Engine | Connection | None = None) -> None:
         statements.append("ALTER TABLE users ADD COLUMN position VARCHAR(120) NOT NULL DEFAULT ''")
     if equipment_columns and "review_status" not in equipment_columns:
         statements.append("ALTER TABLE equipment ADD COLUMN review_status VARCHAR(16) NOT NULL DEFAULT 'allowed'")
+    if equipment_columns and "review_fingerprint" not in equipment_columns:
+        statements.append("ALTER TABLE equipment ADD COLUMN review_fingerprint VARCHAR(64) NOT NULL DEFAULT ''")
     if part_columns and "offer_kind" not in part_columns:
         statements.append("ALTER TABLE equipment_parts ADD COLUMN offer_kind VARCHAR(16) NOT NULL DEFAULT ''")
     file_columns = _column_names(target, "equipment_files")
