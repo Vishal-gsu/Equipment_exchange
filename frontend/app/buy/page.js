@@ -157,6 +157,7 @@ export default function BuyPage() {
     <>
       <h1>Buy spares</h1>
       <p className="gate-lead">Record the instrument you have, then tick the parts it needs. Saving keeps them with your request. It is not listed for sale.</p>
+      <p className="gate-quiet">Next checks the instrument the same way Sell does. The check uses the category, name, manufacturer, and model. Serial numbers stay private.</p>
       <form className="gate-form" onSubmit={step === 1 ? (event) => { event.preventDefault(); goNext(); } : save}>
         {error && <p className="gate-error">{error}</p>}
         <p className="gate-quiet">Step {step} of 2 · {step === 1 ? "The instrument" : "The parts you need"}</p>

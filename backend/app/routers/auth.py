@@ -1,4 +1,8 @@
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+import os
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile
+from fastapi.responses import FileResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -19,10 +23,11 @@ from app.accounts import (
 from app.declarations import record_register, require_register
 from app.config import get_settings
 from app.db import get_db
-from app.deps import client_ip, current_actor, presented_token
+from app.deps import client_ip, current_actor, presented_token, signed_in
 from app.limiter import limiter
-from app.logic import RuleError, load_actor
+from app.logic import RuleError, audit, load_actor
 from app.models import User
+from app.uploads import detected_mime, max_bytes, safe_path, write_bytes
 from app.otp import channels, check_code, send_code
 from app.schemas import AcceptInviteIn, BootstrapIn, DevLoginIn, ForgotIn, LoginIn, OtpVerifyIn, RegisterIn, ResetIn
 from app.security import CSRF_HEADER, CSRF_VALUE, attach_session_cookie, clear_session_cookie, hash_password, token_matches
@@ -294,3 +299,57 @@ def accept(body: AcceptInviteIn, request: Request, response: Response, db: Sessi
 def me(request: Request, actor: dict | None = Depends(current_actor)):
     auth = getattr(request.state, "auth_source", None) if actor else None
     return {"actor": actor, "auth": auth}
+
+
+def _id_card_kind(raw: bytes) -> str:
+    if raw.startswith(b"%PDF-"):
+        return "pdf"
+    return "image"
+
+
+@router.post("/api/me/id-card")
+def save_id_card(
+    upload: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    actor: dict = Depends(signed_in),
+):
+    user = db.get(User, actor["user_id"])
+    if user is None:
+        raise RuleError("missing", "That account is not available.")
+    raw = upload.file.read(max_bytes("pdf") + 1)
+    kind = _id_card_kind(raw)
+    mime = detected_mime(kind, raw)
+    suffix = {
+        "image/jpeg": ".jpg",
+        "image/png": ".png",
+        "image/gif": ".gif",
+        "image/webp": ".webp",
+        "application/pdf": ".pdf",
+    }[mime]
+    name = f"idcard-{user.id}-{os.urandom(8).hex()}{suffix}"
+    original = Path(upload.filename or "id-card").name.replace("\x00", "")[:200] or "id-card"
+    path = get_settings().storage_dir / name
+    write_bytes(path, raw)
+    previous = user.id_card_stored
+    user.id_card_stored = name
+    user.id_card_mime = mime
+    user.id_card_name = original
+    db.flush()
+    if previous and previous != name:
+        old = safe_path(get_settings().storage_dir, previous)
+        if old is not None:
+            old.unlink(missing_ok=True)
+    audit(db, actor, "account.id_card", "user", user.id, {"mime": mime})
+    return {"ok": True, "name": original, "mime": mime}
+
+
+@router.get("/api/me/id-card")
+def read_id_card(db: Session = Depends(get_db), actor: dict = Depends(signed_in)):
+    user = db.get(User, actor["user_id"])
+    if user is None or not user.id_card_stored:
+        raise HTTPException(status_code=404, detail="No ID card is stored for this account.")
+    path = safe_path(get_settings().storage_dir, user.id_card_stored)
+    if path is None or not path.is_file():
+        raise HTTPException(status_code=404, detail="No ID card is stored for this account.")
+    disposition = "attachment" if user.id_card_mime == "application/pdf" else "inline"
+    return FileResponse(path, media_type=user.id_card_mime, filename=user.id_card_name or "id-card", content_disposition_type=disposition)

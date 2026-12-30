@@ -146,6 +146,12 @@ def ensure_schema(bind: Engine | Connection | None = None) -> None:
             statements.append("ALTER TABLE institutes ADD COLUMN state VARCHAR(80) NOT NULL DEFAULT ''")
     if users and "position" not in users:
         statements.append("ALTER TABLE users ADD COLUMN position VARCHAR(120) NOT NULL DEFAULT ''")
+    if users and "id_card_stored" not in users:
+        statements.append("ALTER TABLE users ADD COLUMN id_card_stored VARCHAR(80) NOT NULL DEFAULT ''")
+    if users and "id_card_mime" not in users:
+        statements.append("ALTER TABLE users ADD COLUMN id_card_mime VARCHAR(40) NOT NULL DEFAULT ''")
+    if users and "id_card_name" not in users:
+        statements.append("ALTER TABLE users ADD COLUMN id_card_name VARCHAR(200) NOT NULL DEFAULT ''")
     if equipment_columns and "review_status" not in equipment_columns:
         statements.append("ALTER TABLE equipment ADD COLUMN review_status VARCHAR(16) NOT NULL DEFAULT 'allowed'")
     if equipment_columns and "review_fingerprint" not in equipment_columns:

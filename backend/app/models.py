@@ -51,6 +51,9 @@ class User(Base):
     password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=true())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    id_card_stored: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    id_card_mime: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    id_card_name: Mapped[str] = mapped_column(String(200), nullable=False, default="")
 
     institute: Mapped[Institute] = relationship()
 

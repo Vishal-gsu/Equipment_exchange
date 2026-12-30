@@ -127,7 +127,7 @@ def test_suggestion_does_not_create_a_request(client, monkeypatch):
     monkeypatch.setenv("LLM_API_KEY", "test-key")
     monkeypatch.setattr(
         "app.llm.complete_json",
-        lambda _system, _user: {"need_ids": []},
+        lambda _system, _user: {"allow": True, "reason": "Allowed.", "parts": ["Bearing"], "need_ids": []},
     )
     categories = client.get("/api/categories").json()
     category_id = _category(categories, "Vacuum and cryogenics")

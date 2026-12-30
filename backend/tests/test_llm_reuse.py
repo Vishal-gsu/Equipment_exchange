@@ -209,7 +209,7 @@ def test_match_suggestion_reuse_is_logged(client, monkeypatch):
         calls["n"] += 1
         assert "NS-SUG-LOG" not in user
         assert "SR-SUG-LOG" not in user
-        return {"need_ids": []}
+        return {"allow": True, "reason": "Allowed.", "parts": ["Logged bearing"], "need_ids": []}
 
     monkeypatch.setattr("app.llm.complete_json", fake)
     categories = client.get("/api/categories").json()

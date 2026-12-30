@@ -34,6 +34,14 @@ export default function RegisterPage() {
   const [error, setError] = useState("");
   const [instituteOpen, setInstituteOpen] = useState(false);
   const [pending, setPending] = useState(false);
+  const [idCard, setIdCard] = useState(null);
+
+  async function storeIdCard() {
+    if (!idCard) throw new Error("Attach your institute ID card.");
+    const body = new FormData();
+    body.append("upload", idCard);
+    await api("/api/me/id-card", { method: "POST", body });
+  }
 
   useEffect(() => {
     api("/api/auth/channels").then(setChannels).catch(() => setChannels({ email: false, phone: false }));
@@ -78,6 +86,10 @@ export default function RegisterPage() {
       setError("Tick both required declarations before registering.");
       return;
     }
+    if (!idCard) {
+      setError("Attach your institute ID card.");
+      return;
+    }
     setPending(true);
     try {
       clearDevActor();
@@ -103,6 +115,7 @@ export default function RegisterPage() {
         setPending(false);
         return;
       }
+      await storeIdCard();
       notifyActor();
       router.push("/home");
     } catch (reason) {
@@ -122,6 +135,7 @@ export default function RegisterPage() {
         method: "POST",
         json: { purpose: "register", email: form.email, phone: form.phone, codes },
       });
+      await storeIdCard();
       notifyActor();
       router.push("/home");
     } catch (reason) {
@@ -205,6 +219,16 @@ export default function RegisterPage() {
                 <p className="gate-quiet">10 to 128 characters, with a letter and a number.</p>
                 <FieldLabel htmlFor="confirm" required>Repeat password</FieldLabel>
                 <input id="confirm" type="password" value={form.confirm} onChange={(event) => set("confirm", event.target.value)} required autoComplete="new-password" />
+                <FieldLabel htmlFor="id-card" required>Institute ID card</FieldLabel>
+                <input
+                  id="id-card"
+                  type="file"
+                  accept="image/jpeg,image/png,image/gif,image/webp,application/pdf"
+                  onChange={(event) => setIdCard(event.target.files?.[0] || null)}
+                  required
+                />
+                <p className="gate-quiet">A photograph or PDF of the ID card. It is stored with this account after the account is created.</p>
+                {idCard && <p className="gate-quiet">{idCard.name}</p>}
                 <DeclarationCheck id="authority" checked={form.authority_declaration} onChange={(value) => set("authority_declaration", value)}>
                   {REGISTER_AUTHORITY}
                 </DeclarationCheck>

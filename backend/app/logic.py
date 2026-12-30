@@ -158,6 +158,7 @@ def load_actor(db: Session, user_id: int) -> dict | None:
         "can_people": is_manager(unique) if hierarchy_on() else "IN" in unique,
         "can_operate": _is_operator(user),
         "hierarchy": hierarchy_on(),
+        "has_id_card": bool(user.id_card_stored),
     }
 
 
@@ -2225,6 +2226,16 @@ def create_need(db: Session, actor: dict, payload: dict) -> dict:
     if _serial_taken(db, actor["institution_id"], data["serial_number"]):
         raise RuleError("serial", "That serial is already registered for your institution.")
     data.pop("parts")
+    prepared = prepare_catalog(
+        db,
+        data["category_id"],
+        data["equipment_name"],
+        data.get("original_brand") or "",
+        data.get("original_model") or "",
+    )
+    if not prepared.get("allowed"):
+        db.commit()
+        raise RuleError("invalid", prepared.get("reason") or "This equipment is not listed on this portal.")
     _require_wanted(db, data["category_id"], data["equipment_name"])
     model = _bind_model(db, data["category_id"], data["equipment_name"], _optional_id(payload.get("catalog_model_id")))
     catalog_part = _bind_part(db, model, part_name, _optional_id(payload.get("catalog_part_id")))
@@ -2441,6 +2452,37 @@ def _request_states(db: Session, institution_id: int) -> dict:
     return found
 
 
+def _need_requests(db: Session, actor: dict, need: PartNeed) -> list[dict]:
+    rows = db.scalars(
+        select(Inquiry).where(
+            Inquiry.need_id == need.id,
+            Inquiry.requesting_institution_id == actor["institution_id"],
+            Inquiry.removed_at.is_(None),
+        )
+    ).all()
+    views = []
+    for row in rows:
+        view = _inquiry_view(db, actor, row)
+        views.append(
+            {
+                "id": view["id"],
+                "code": view["code"],
+                "status": view["status"],
+                "label": view["label"],
+                "spare_part_name": view["spare_part_name"],
+                "decision_note": view["decision_note"],
+                "equipment_name": view["equipment_name"],
+                "original_brand": view["original_brand"],
+                "original_model": view["original_model"],
+                "owner_name": view["owner_name"],
+                "contact": view["contact"],
+                "handover": view["handover"],
+            }
+        )
+    views.sort(key=lambda item: (_match_rank(item.get("status") or ""), item["id"]))
+    return views
+
+
 def _open_request_pairs(db: Session, institution_id: int) -> set[tuple[int, str]]:
     rows = db.scalars(
         select(Inquiry).where(
@@ -2496,6 +2538,9 @@ def auto_matches(db: Session, actor: dict, need_id: int = 0) -> list[dict]:
             match["request_label"] = _match_label(match["request_status"])
         matches.sort(key=lambda item: (_match_rank(item.get("request_status") or ""), item["institution_name"]))
         possible.sort(key=lambda item: (_match_rank(item.get("request_status") or ""), item["institution_name"]))
+        requests = _need_requests(db, actor, need)
+        counts = _request_counts([row["status"] for row in requests])
+        institutes = {item["institution_name"] for item in [*matches, *possible] if item.get("institution_name")}
         board.append(
             {
                 "id": need.id,
@@ -2509,6 +2554,11 @@ def auto_matches(db: Session, actor: dict, need_id: int = 0) -> list[dict]:
                 "image_id": held_image.id if held_image else None,
                 "match_count": len(matches),
                 "possible_count": len(possible),
+                "institute_count": len(institutes),
+                "request_sent": counts["requested"],
+                "request_accepted": counts["accepted"] + counts["chosen"] + counts["handed_over"],
+                "request_counts": counts,
+                "requests": requests,
                 "matches": matches,
                 "possible_matches": possible,
             }

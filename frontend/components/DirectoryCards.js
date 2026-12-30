@@ -193,6 +193,11 @@ export function NeedCard({ need, rail = false, active = false, removing = false,
         <p className="gate-kicker">{need.part_name}</p>
         <h3>{need.equipment_name}</h3>
         <p>{need.original_brand} {need.original_model}</p>
+        <div className="gate-need-kpis">
+          <span><strong>{need.institute_count ?? 0}</strong> institutes match</span>
+          <span><strong>{need.request_sent ?? 0}</strong> requests sent</span>
+          <span><strong>{need.request_accepted ?? 0}</strong> accepted</span>
+        </div>
         <p className="gate-quiet">{needCountLine(need.match_count, need.possible_count)}</p>
       </Link>
       {onRemove && (
