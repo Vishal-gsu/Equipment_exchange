@@ -94,16 +94,43 @@ def test_bootstrap_invite_and_disable(client):
         json={"email": "analyst@harbor.example", "display_name": "Sara Iqbal", "phone": "9800000092"},
     )
     assert invited.status_code == 200, invited.text
-    token = invited.json()["join_path"].split("token=", 1)[1]
-    client.post("/api/auth/logout", headers=CSRF)
-    client.cookies.clear()
-    joined = client.post(
+    token = invited.json()["register_path"].split("invite=", 1)[1]
+    pending_id = invited.json()["user_id"]
+    prefill = client.get("/api/auth/invite", params={"token": token})
+    assert prefill.status_code == 200, prefill.text
+    assert prefill.json()["user_id"] == pending_id
+    assert prefill.json()["display_name"] == "Sara Iqbal"
+    assert prefill.json()["email"] == "analyst@harbor.example"
+    assert "address" not in prefill.json()
+    assert "city" not in prefill.json()
+    unfinished = client.post(
+        "/api/auth/login",
+        json={"email": "analyst@harbor.example", "password": "Harbor-join-1"},
+    )
+    assert unfinished.status_code == 401
+    refused_accept = client.post(
         "/api/auth/accept-invite",
         json={"token": token, "password": "Harbor-join-1"},
     )
+    assert refused_accept.status_code == 400
+    client.post("/api/auth/logout", headers=CSRF)
+    client.cookies.clear()
+    joined = client.post(
+        "/api/auth/register",
+        json={
+            "institute_name": "Harbor Metrology Centre",
+            "email": "analyst@harbor.example",
+            "password": "Harbor-join-1",
+            "display_name": "Sara Iqbal",
+            "position": "Analyst",
+            "invite_token": token,
+        },
+    )
     assert joined.status_code == 200, joined.text
     member_id = joined.json()["actor"]["user_id"]
+    assert member_id == pending_id
     assert joined.json()["actor"]["roles"] == []
+    assert joined.json()["actor"]["institution_name"] == "Harbor Metrology Centre"
     waiting = client.get("/api/equipment")
     assert waiting.status_code == 403
     client.post("/api/auth/logout", headers=CSRF)
@@ -120,6 +147,71 @@ def test_bootstrap_invite_and_disable(client):
     )
     assert blocked.status_code == 403
     assert "disabled" in blocked.json()["detail"].lower()
+
+
+def test_invite_register_waits_for_the_email_code(client, monkeypatch):
+    monkeypatch.setenv("OTP_EMAIL", "true")
+    monkeypatch.setenv("SMTP_HOST", "smtp.example")
+    monkeypatch.setenv("SMTP_FROM", "repair@example")
+    sent = {}
+
+    def fake_send(to_address, subject, text, html):
+        sent["text"] = text
+        sent["to"] = to_address
+
+    monkeypatch.setattr("app.otp.send_plain", fake_send)
+    signed = client.post(
+        "/api/auth/login",
+        json={"email": "meera@northshore.example", "password": DEMO_PASSWORD},
+    )
+    assert signed.status_code == 200, signed.text
+    if signed.json().get("pending"):
+        code = sent["text"].split("is ")[1].split(".")[0]
+        verified_login = client.post(
+            "/api/auth/login/verify",
+            json={"purpose": "login", "email": "meera@northshore.example", "codes": {"email": code}},
+        )
+        assert verified_login.status_code == 200, verified_login.text
+    invited = client.post(
+        "/api/people/invites",
+        headers=CSRF,
+        json={"email": "otp.invite@northshore.example", "display_name": "Otp Invitee"},
+    )
+    assert invited.status_code == 200, invited.text
+    token = invited.json()["register_path"].split("invite=", 1)[1]
+    pending_id = invited.json()["user_id"]
+    client.post("/api/auth/logout", headers=CSRF)
+    client.cookies.clear()
+    started = client.post(
+        "/api/auth/register",
+        json={
+            "institute_name": "Northshore Research Institute",
+            "email": "otp.invite@northshore.example",
+            "password": "Invite-otp-1",
+            "display_name": "Otp Invitee",
+            "position": "Scientist",
+            "invite_token": token,
+        },
+    )
+    assert started.status_code == 200, started.text
+    assert started.json()["pending"] is True
+    assert client.get("/api/me").json()["actor"] is None
+    still_open = client.get("/api/auth/invite", params={"token": token})
+    assert still_open.status_code == 200, still_open.text
+    blocked = client.post(
+        "/api/auth/login",
+        json={"email": "otp.invite@northshore.example", "password": "Invite-otp-1"},
+    )
+    assert blocked.status_code == 401
+    code = sent["text"].split("is ")[1].split(".")[0]
+    verified = client.post(
+        "/api/auth/register/verify",
+        json={"purpose": "register", "email": "otp.invite@northshore.example", "codes": {"email": code}},
+    )
+    assert verified.status_code == 200, verified.text
+    assert verified.json()["actor"]["user_id"] == pending_id
+    assert verified.json()["actor"]["institution_name"] == "Northshore Research Institute"
+    assert verified.json()["actor"]["position"] == "Scientist"
 
 
 def test_nodal_officer_cannot_invite(client):

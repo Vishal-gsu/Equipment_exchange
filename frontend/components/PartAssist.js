@@ -4,7 +4,6 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 
 export default function PartAssist({ categoryId, name, chosen, onFilled }) {
-  const [ready, setReady] = useState(false);
   const [finding, setFinding] = useState(false);
   const [hint, setHint] = useState("");
   const filled = useRef(onFilled);
@@ -12,14 +11,8 @@ export default function PartAssist({ categoryId, name, chosen, onFilled }) {
   filled.current = onFilled;
 
   useEffect(() => {
-    api("/api/llm/status")
-      .then((data) => setReady(Boolean(data.configured)))
-      .catch(() => setReady(false));
-  }, []);
-
-  useEffect(() => {
     const typed = (name || "").trim();
-    if (!ready || !categoryId || chosen || typed.length < 3 || seen.current === `${categoryId}:${typed}`) {
+    if (!categoryId || chosen || typed.length < 3 || seen.current === `${categoryId}:${typed}`) {
       return undefined;
     }
     let current = true;
@@ -28,16 +21,15 @@ export default function PartAssist({ categoryId, name, chosen, onFilled }) {
       setFinding(true);
       setHint("");
       try {
-        const result = await api("/api/catalog/suggest", {
-          method: "POST",
-          json: { category_id: Number(categoryId), name: typed },
-        });
+        const query = new URLSearchParams({ category_id: String(categoryId), name: typed });
+        const result = await api(`/api/catalog/lookup?${query.toString()}`);
         if (!current) return;
-        if (result.parts && result.parts.length) {
-          filled.current(result);
-          setHint(result.called ? "Usual parts filled from the model." : "Usual parts filled from the catalog.");
+        const exact = result.exact;
+        if (exact && exact.parts && exact.parts.length) {
+          filled.current(exact);
+          setHint("Usual parts filled from the catalog.");
         } else {
-          setHint("No usual parts yet. Type the spare yourself.");
+          setHint("Unknown names are checked when you continue, not while typing.");
         }
       } catch (reason) {
         if (current) setHint(reason.message);
@@ -49,9 +41,8 @@ export default function PartAssist({ categoryId, name, chosen, onFilled }) {
       current = false;
       window.clearTimeout(handle);
     };
-  }, [ready, categoryId, name, chosen]);
+  }, [categoryId, name, chosen]);
 
   if (!categoryId || chosen) return null;
-  if (!ready) return <p className="gate-quiet">Add LLM_API_KEY in the env to fill usual spare parts.</p>;
   return <p className="gate-quiet">{finding ? "Looking up usual parts…" : hint}</p>;
 }

@@ -51,6 +51,9 @@ class User(Base):
     password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=true())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    id_card_stored: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    id_card_mime: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    id_card_name: Mapped[str] = mapped_column(String(200), nullable=False, default="")
 
     institute: Mapped[Institute] = relationship()
 
@@ -183,6 +186,8 @@ class Equipment(Base):
     publication_status: Mapped[str] = mapped_column(String(32), nullable=False, default="draft")
     review_status: Mapped[str] = mapped_column(String(16), nullable=False, default="allowed")
     review_note: Mapped[str] = mapped_column(String(1000), nullable=False, default="")
+    # Public listing fields only. Serials, phones, and PDF bodies stay out.
+    review_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     reviewed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -307,6 +312,19 @@ class Notification(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class LlmCall(Base):
+    """One model opportunity: a live call, or a stored answer used again."""
+
+    __tablename__ = "llm_calls"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    purpose: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    input_key: Mapped[str] = mapped_column(String(200), nullable=False, index=True)
+    model: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    reused: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
 class MatchSuggestion(Base):
     """A model comparison that has already been asked, so it is not sent again."""
 
@@ -341,11 +359,12 @@ class Inquiry(Base):
     decided_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    waiting_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     __table_args__ = (
         CheckConstraint(
-            "status IN ('institute', 'requested', 'approved', 'refused', 'home_refused', 'chosen', 'closed', 'handed_over')",
+            "status IN ('institute', 'requested', 'approved', 'refused', 'home_refused', 'chosen', 'closed', 'handed_over', 'expired')",
             name="inquiries_status_chk",
         ),
         Index("inquiries_owner_queue", "equipment_id", "status"),
@@ -390,6 +409,28 @@ class MailJob(Base):
     body: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Declaration(Base):
+    """A required unchecked declaration accepted by a signed-in or registering user."""
+
+    __tablename__ = "declarations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    action: Mapped[str] = mapped_column(String(32), nullable=False)
+    version: Mapped[str] = mapped_column(String(40), nullable=False)
+    equipment_id: Mapped[int | None] = mapped_column(ForeignKey("equipment.id"), nullable=True)
+    need_id: Mapped[int | None] = mapped_column(ForeignKey("part_needs.id"), nullable=True)
+    accepted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            "action IN ('register_authority', 'register_terms', 'sell', 'buy')",
+            name="declarations_action_chk",
+        ),
+        Index("declarations_user_action", "user_id", "action", "accepted_at"),
+    )
 
 
 class AuditLog(Base):

@@ -4,16 +4,13 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { IconEmpty } from "../../components/BrandSvg";
-import { DirectoryPager } from "../../components/DirectoryCards";
+import { DirectoryPager, requestCountLine } from "../../components/DirectoryCards";
 import { api } from "../../lib/api";
 
 const PAGE_SIZE = 9;
 
 function orderCount(rows) {
-  const waiting = rows.filter((row) => row.status === "institute" || row.status === "requested").length;
-  const accepted = rows.filter((row) => row.status === "approved").length;
-  const refused = rows.filter((row) => row.status === "refused" || row.status === "home_refused").length;
-  return `${waiting} waiting · ${accepted} accepted · ${refused} refused`;
+  return rows.length ? requestCountLine(rows) : "0 requested · 0 waiting · 0 accepted · 0 chosen · 0 refused · 0 expired · 0 handed over";
 }
 
 export default function RequestsPage() {
@@ -38,7 +35,7 @@ export default function RequestsPage() {
     <>
       <p className="gate-kicker">Outgoing spares</p>
       <h1>Requests</h1>
-      <p className="gate-lead">{orderCount(rows)}. Open a request to see the part, the bill or asset record, and the contact.</p>
+      <p className="gate-lead">{orderCount(rows)}. Open a request to see the part, the bill or asset record, and the contact. Accepting shares contact. Handover confirms the transfer.</p>
       {error && <p className="gate-error">{error}</p>}
       {rows.length === 0 ? (
         <div className="gate-empty">

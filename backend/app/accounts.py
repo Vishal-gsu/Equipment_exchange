@@ -1,8 +1,8 @@
 """Institute accounts.
 
-A person registers an institute with an email and a password. That person can
-use the exchange. When HIERARCHY is on, the institute admin invites everyone
-else and names their duty.
+A person registers with an email and a password. The first person to use a
+new institute name opens that institute. An invite is optional help: it
+creates an ID and prefills Register. Register still finishes the account.
 """
 
 from __future__ import annotations
@@ -16,10 +16,13 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.logic import RuleError, audit, load_actor
+from app.mail import public_link, queue_mail
 from app.models import AuthSession, Institute, Invite, User, utcnow
 from app.security import hash_password, hash_token, new_token, verify_password
 
 logger = logging.getLogger("equip")
+
+INSTITUTE_OPEN = "This institute name is already registered. Use a different name, or open Register from an invite."
 
 _DUMMY_HASH: str | None = None
 
@@ -127,13 +130,22 @@ def actor_from_token(db: Session, raw: str) -> dict | None:
     if as_utc(row.expires_at) <= utcnow():
         return None
     user = db.get(User, row.user_id)
-    if user is None or not user.is_active:
+    if user is None or not user.is_active or not user.password_hash:
         return None
     seen = row.last_seen_at
     if seen is None or (utcnow() - as_utc(seen)) > timedelta(minutes=5):
         row.last_seen_at = utcnow()
     actor = load_actor(db, user.id)
     return actor
+
+
+def refuse_if_institute_open(db: Session, institute_name: str) -> str:
+    name = (institute_name or "").strip()
+    if len(name) < 2 or len(name) > 160:
+        raise RuleError("invalid", "Enter the institute name.")
+    if db.scalar(select(Institute.id).where(func.lower(Institute.name) == name.lower())):
+        raise RuleError("institute_open", INSTITUTE_OPEN)
+    return name
 
 
 def name_from_email(email: str) -> str:
@@ -227,14 +239,10 @@ def bootstrap_institute(
 ) -> User:
     check_password_rules(password)
     email_address = normalize_email(email)
-    name = (institute_name or "").strip()
+    name = refuse_if_institute_open(db, institute_name)
     person_name = (display_name or "").strip()
-    if len(name) < 2 or len(name) > 160:
-        raise RuleError("invalid", "Enter the institute name.")
     if len(person_name) < 2 or len(person_name) > 160:
         raise RuleError("invalid", "Enter the admin's name.")
-    if db.scalar(select(Institute.id).where(func.lower(Institute.name) == name.lower())):
-        raise RuleError("already", "An institute with that name already exists.")
     if db.scalar(select(User.id).where(func.lower(User.email) == email_address)):
         raise RuleError("already", "That email already has an account.")
     institute = Institute(
@@ -268,15 +276,53 @@ def bootstrap_institute(
     return user
 
 
-def invite_member(db: Session, actor: dict, email: str, display_name: str, phone: str) -> str:
+def _open_invite(db: Session, token: str) -> Invite:
+    if not token or len(token) > 200:
+        raise RuleError("missing", "This invite is not valid.")
+    row = db.scalar(select(Invite).where(Invite.token_hash == hash_token(token)))
+    if row is None or row.accepted_at is not None:
+        raise RuleError("missing", "This invite is not valid.")
+    if as_utc(row.expires_at) <= utcnow():
+        raise RuleError("invalid", "This invite has expired. Ask your institute admin for a new one.")
+    return row
+
+
+def _pending_user(db: Session, invite: Invite) -> User:
+    user = db.scalar(select(User).where(func.lower(User.email) == invite.email))
+    if user is None or user.institute_id != invite.institute_id:
+        raise RuleError("missing", "This invite is not valid.")
+    if user.password_hash:
+        raise RuleError("already", "That email already has an account.")
+    return user
+
+
+def invite_prefill(db: Session, token: str) -> dict:
+    invite = _open_invite(db, token)
+    user = _pending_user(db, invite)
+    institute = db.get(Institute, invite.institute_id)
+    if institute is None:
+        raise RuleError("missing", "This invite is not valid.")
+    return {
+        "institute_id": institute.id,
+        "institute_name": institute.name,
+        "display_name": user.display_name,
+        "user_id": user.id,
+        "email": user.email,
+    }
+
+
+def invite_member(db: Session, actor: dict, email: str, display_name: str, phone: str = "") -> tuple[str, User]:
     if actor is None or "IN" not in actor["roles"]:
         raise RuleError("denied", "Only an institute admin can invite someone.")
     address = normalize_email(email)
     person_name = (display_name or "").strip()
     if len(person_name) < 2 or len(person_name) > 160:
         raise RuleError("invalid", "Enter the person's name.")
-    if db.scalar(select(User.id).where(func.lower(User.email) == address)):
+    existing_user = db.scalar(select(User).where(func.lower(User.email) == address))
+    if existing_user is not None and existing_user.password_hash:
         raise RuleError("already", "That email already has an account.")
+    if existing_user is not None and existing_user.institute_id != actor["institution_id"]:
+        raise RuleError("already", "That email already has an invite.")
     raw = new_token()
     expires = utcnow() + timedelta(days=7)
     existing = db.scalar(select(Invite).where(func.lower(Invite.email) == address, Invite.accepted_at.is_(None)))
@@ -300,33 +346,71 @@ def invite_member(db: Session, actor: dict, email: str, display_name: str, phone
                 expires_at=expires,
             )
         )
+    if existing_user is None:
+        existing_user = User(
+            institute_id=actor["institution_id"],
+            email=address,
+            display_name=person_name,
+            phone=(phone or "").strip()[:40],
+            entity="member",
+            password_hash=None,
+            is_active=True,
+        )
+        db.add(existing_user)
+    else:
+        existing_user.display_name = person_name
+        existing_user.phone = (phone or "").strip()[:40]
     db.flush()
-    audit(db, actor, "person.invited", "user", None, {"email": address})
-    return raw
-
-
-def accept_invite(db: Session, token: str, password: str) -> User:
-    check_password_rules(password)
-    if not token or len(token) > 200:
-        raise RuleError("missing", "This invite is not valid.")
-    row = db.scalar(select(Invite).where(Invite.token_hash == hash_token(token)))
-    if row is None or row.accepted_at is not None:
-        raise RuleError("missing", "This invite is not valid.")
-    if as_utc(row.expires_at) <= utcnow():
-        raise RuleError("invalid", "This invite has expired. Ask your institute admin for a new one.")
-    if db.scalar(select(User.id).where(func.lower(User.email) == row.email)):
-        raise RuleError("already", "That email already has an account.")
-    user = User(
-        institute_id=row.institute_id,
-        email=row.email,
-        display_name=row.display_name,
-        phone=row.phone,
-        entity="member",
-        password_hash=hash_password(password),
-        is_active=True,
+    link = public_link(f"/register?invite={raw}")
+    queue_mail(
+        db,
+        user_id=existing_user.id,
+        to_address=address,
+        subject="Register on RePair",
+        text=(
+            f"{person_name},\n\n"
+            "Open this link to register. Your name and ID are already filled. "
+            "Finish the remaining fields and the code if asked.\n\n"
+            f"{link}\n\n"
+            "This invite creates your ID. It does not finish the account."
+        ),
+        html=(
+            f"<p>{person_name},</p>"
+            "<p>Open this link to register. Your name and ID are already filled. "
+            "Finish the remaining fields and the code if asked.</p>"
+            f"<p><a href=\"{link}\">{link}</a></p>"
+            "<p>This invite creates your ID. It does not finish the account.</p>"
+        ),
     )
-    db.add(user)
-    row.accepted_at = utcnow()
+    audit(db, actor, "person.invited", "user", existing_user.id, {"email": address})
+    return raw, existing_user
+
+
+def complete_invited_register(
+    db: Session,
+    *,
+    token: str,
+    email: str,
+    password: str,
+    display_name: str = "",
+    position: str = "",
+    phone: str = "",
+) -> User:
+    check_password_rules(password)
+    invite = _open_invite(db, token)
+    user = _pending_user(db, invite)
+    address = normalize_email(email)
+    if address != invite.email:
+        raise RuleError("invalid", "Use the email address that received the invite.")
+    person_name = (display_name or "").strip() or user.display_name
+    if len(person_name) < 2 or len(person_name) > 160:
+        raise RuleError("invalid", "Enter your name.")
+    user.display_name = person_name
+    user.position = (position or "").strip()[:120]
+    user.phone = (phone or "").strip()[:40]
+    user.password_hash = hash_password(password)
+    user.is_active = True
+    invite.accepted_at = utcnow()
     db.flush()
     audit(
         db,
@@ -337,6 +421,10 @@ def accept_invite(db: Session, token: str, password: str) -> User:
         {},
     )
     return user
+
+
+def accept_invite(db: Session, token: str, password: str) -> User:
+    raise RuleError("invalid", "Finish Register to create the account. The invite only creates the ID.")
 
 
 def set_member_active(db: Session, actor: dict, user_id: int, active: bool) -> None:

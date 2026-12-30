@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { BrandLogo, IconChevronRight, IconClose, IconMenu } from "./BrandSvg";
 import ThemeToggle from "./ThemeToggle";
+import { FOOTER_DISCLOSURE, FOOTER_OPERATOR, POLICY_LINKS } from "../lib/legalCopy";
 
 function revealHash() {
   const id = window.location.hash.slice(1);
@@ -155,7 +156,7 @@ export function GateHeader({ actionHref, actionLabel }) {
   const [menuOpen, setMenuOpen] = useState(false);
 
   useEffect(() => {
-    const mq = window.matchMedia("(min-width: 721px)");
+    const mq = window.matchMedia("(min-width: 901px)");
     const close = () => {
       if (mq.matches) setMenuOpen(false);
     };
@@ -212,6 +213,7 @@ export function GateFooter() {
         <div className="gate-footer-brand">
           <BrandLogo variant="light" compact />
           <p>Repairing India&apos;s science by re-pairing its parts.</p>
+          <p>{FOOTER_OPERATOR}</p>
         </div>
         <nav className="gate-footer-col" aria-label="Explore">
           <p className="gate-footer-label">Explore</p>
@@ -219,16 +221,18 @@ export function GateFooter() {
           <Link href="/#how">How It Works</Link>
           <Link href="/#example">Example</Link>
           <Link href="/#network">Network</Link>
+          <Link href="/faq">FAQs</Link>
           <Link href="/login">Sign in</Link>
           <Link href="/register">Register</Link>
         </nav>
-        <div className="gate-footer-col">
-          <p className="gate-footer-label">Contact</p>
-          <p>hello@example.com</p>
-          <p>+91 00000 00000</p>
-        </div>
+        <nav className="gate-footer-col" aria-label="Policies">
+          <p className="gate-footer-label">Policies</p>
+          {POLICY_LINKS.filter(([href]) => href !== "/faq").map(([href, label]) => (
+            <Link key={href} href={href}>{label}</Link>
+          ))}
+        </nav>
       </div>
-      <p className="gate-footer-note">A match only says the instrument and the part look the same. It does not certify fit or safety.</p>
+      <p className="gate-footer-note">{FOOTER_DISCLOSURE}</p>
     </footer>
   );
 }

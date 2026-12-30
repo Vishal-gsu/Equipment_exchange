@@ -78,10 +78,14 @@ def test_an_open_need_matches_the_same_spare_elsewhere(client):
     assert need["match_count"] >= 1
     assert all(item["institution_name"] != "IIT Kanpur" for item in need["matches"])
     assert all(item["price_inr"] for item in need["matches"])
+    assert all(item["source"] == "exact" for item in need["matches"])
+    assert "possible_matches" in need
+    assert all(item["source"] == "possible" for item in need["possible_matches"])
     assert "serial_number" not in client.get("/api/matches").text
     one = client.get(f"/api/matches/{need['id']}").json()
     assert one["id"] == need["id"]
     assert len(one["matches"]) == need["match_count"]
+    assert len(one["possible_matches"]) == one["possible_count"]
 
 
 def test_a_development_institute_holds_ten_instruments(client):

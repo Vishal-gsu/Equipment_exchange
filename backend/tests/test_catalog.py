@@ -81,6 +81,18 @@ def test_same_instrument_matches_when_the_brand_differs(client):
     saved = next(item for item in profile["needs"] if item["part_name"] == "Injector" and item["equipment_name"] == "Shared chromatograph")
     assert [item["equipment_id"] for item in saved["matches"]] == [listed.json()["id"]]
     assert saved["matches"][0]["source"] == "exact"
+    assert saved["matches"][0]["original_brand"] == "Beta"
+    assert saved["matches"][0]["original_model"] == "B-9"
+    assert "component make" in saved["matches"][0]["missing_fields"]
+    possible_ids = [item["equipment_id"] for item in saved["possible_matches"]]
+    assert decoy.json()["id"] in possible_ids
+    assert listed.json()["id"] not in possible_ids
+    possible = next(item for item in saved["possible_matches"] if item["equipment_id"] == decoy.json()["id"])
+    assert possible["source"] == "possible"
+    assert possible["match_label"] == "Possible match"
+    assert possible["needs_technical_check"] is True
+    assert possible["original_brand"] == "Alpha"
+    assert possible["original_model"] == "A-1"
     notices = client.get("/api/notifications", headers=as_user(client, "meera@northshore.example")).json()
     match = next(item for item in notices["items"] if item["kind"] == "match_exact" and item["href"] == f"/directory/{listed.json()['id']}")
     opened = client.post(f"/api/notifications/{match['id']}/read", headers=as_user(client, "meera@northshore.example"))
@@ -115,7 +127,7 @@ def test_suggestion_does_not_create_a_request(client, monkeypatch):
     monkeypatch.setenv("LLM_API_KEY", "test-key")
     monkeypatch.setattr(
         "app.llm.complete_json",
-        lambda _system, _user: {"need_ids": []},
+        lambda _system, _user: {"allow": True, "reason": "Allowed.", "parts": ["Bearing"], "need_ids": []},
     )
     categories = client.get("/api/categories").json()
     category_id = _category(categories, "Vacuum and cryogenics")

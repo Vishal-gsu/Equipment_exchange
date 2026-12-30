@@ -1,4 +1,8 @@
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+import os
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile
+from fastapi.responses import FileResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -7,18 +11,23 @@ from app.accounts import (
     authenticate,
     bootstrap_institute,
     check_password_rules,
+    complete_invited_register,
+    invite_prefill,
     normalize_email,
+    refuse_if_institute_open,
     register_institute,
     revoke_token,
     set_password,
     start_session,
 )
+from app.declarations import record_register, require_register
 from app.config import get_settings
 from app.db import get_db
-from app.deps import client_ip, current_actor, presented_token
+from app.deps import client_ip, current_actor, presented_token, signed_in
 from app.limiter import limiter
-from app.logic import RuleError, load_actor
+from app.logic import RuleError, audit, load_actor
 from app.models import User
+from app.uploads import detected_mime, max_bytes, safe_path, write_bytes
 from app.otp import channels, check_code, send_code
 from app.schemas import AcceptInviteIn, BootstrapIn, DevLoginIn, ForgotIn, LoginIn, OtpVerifyIn, RegisterIn, ResetIn
 from app.security import CSRF_HEADER, CSRF_VALUE, attach_session_cookie, clear_session_cookie, hash_password, token_matches
@@ -132,12 +141,25 @@ def logout(request: Request, response: Response, db: Session = Depends(get_db)):
     return {"ok": True}
 
 
+@router.get("/api/auth/invite")
+def read_invite(token: str = "", db: Session = Depends(get_db)):
+    return invite_prefill(db, token)
+
+
 @router.post("/api/auth/register")
 def register(body: RegisterIn, request: Request, response: Response, db: Session = Depends(get_db)):
-    _limited(request, "register", 8, 3600)
+    _limited(request, "register", get_settings().register_limit, 3600)
+    require_register(body.authority_declaration, body.terms_accepted)
+    invite_token = (body.invite_token or "").strip()
     if channels()["any"]:
         check_password_rules(body.password)
         email = normalize_email(body.email)
+        if invite_token:
+            prefill = invite_prefill(db, invite_token)
+            if email != prefill["email"]:
+                raise RuleError("invalid", "Use the email address that received the invite.")
+        else:
+            refuse_if_institute_open(db, body.institute_name)
         payload = {
             "institute_name": body.institute_name,
             "email": email,
@@ -148,8 +170,23 @@ def register(body: RegisterIn, request: Request, response: Response, db: Session
             "display_name": body.display_name,
             "position": body.position,
             "phone": body.phone,
+            "authority_declaration": True,
+            "terms_accepted": True,
+            "invite_token": invite_token,
         }
         return _send_enabled(db, purpose="register", email=email, phone=body.phone, payload=payload)
+    if invite_token:
+        user = complete_invited_register(
+            db,
+            token=invite_token,
+            email=body.email,
+            password=body.password,
+            display_name=body.display_name,
+            position=body.position,
+            phone=body.phone,
+        )
+        record_register(db, user.id)
+        return _open_session(response, db, user)
     user = register_institute(
         db,
         institute_name=body.institute_name,
@@ -162,13 +199,30 @@ def register(body: RegisterIn, request: Request, response: Response, db: Session
         position=body.position,
         phone=body.phone,
     )
+    record_register(db, user.id)
     return _open_session(response, db, user)
 
 
 @router.post("/api/auth/register/verify")
 def register_verify(body: OtpVerifyIn, request: Request, response: Response, db: Session = Depends(get_db)):
-    _limited(request, "register", 8, 3600)
+    _limited(request, "register", get_settings().register_limit, 3600)
     payload = _require_codes(db, purpose="register", email=body.email, phone=body.phone, codes=body.codes)
+    require_register(bool(payload.get("authority_declaration")), bool(payload.get("terms_accepted")))
+    invite_token = str(payload.get("invite_token") or "")
+    if invite_token:
+        user = complete_invited_register(
+            db,
+            token=invite_token,
+            email=str(payload.get("email") or body.email),
+            password=body.password or "unused-password-1",
+            display_name=str(payload.get("display_name") or ""),
+            position=str(payload.get("position") or ""),
+            phone=str(payload.get("phone") or body.phone),
+        )
+        if payload.get("password_hash"):
+            user.password_hash = str(payload["password_hash"])
+        record_register(db, user.id)
+        return _open_session(response, db, user)
     user = bootstrap_institute(
         db,
         institute_name=str(payload.get("institute_name") or ""),
@@ -183,6 +237,7 @@ def register_verify(body: OtpVerifyIn, request: Request, response: Response, db:
     )
     if payload.get("password_hash"):
         user.password_hash = str(payload["password_hash"])
+    record_register(db, user.id)
     return _open_session(response, db, user)
 
 
@@ -244,3 +299,57 @@ def accept(body: AcceptInviteIn, request: Request, response: Response, db: Sessi
 def me(request: Request, actor: dict | None = Depends(current_actor)):
     auth = getattr(request.state, "auth_source", None) if actor else None
     return {"actor": actor, "auth": auth}
+
+
+def _id_card_kind(raw: bytes) -> str:
+    if raw.startswith(b"%PDF-"):
+        return "pdf"
+    return "image"
+
+
+@router.post("/api/me/id-card")
+def save_id_card(
+    upload: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    actor: dict = Depends(signed_in),
+):
+    user = db.get(User, actor["user_id"])
+    if user is None:
+        raise RuleError("missing", "That account is not available.")
+    raw = upload.file.read(max_bytes("pdf") + 1)
+    kind = _id_card_kind(raw)
+    mime = detected_mime(kind, raw)
+    suffix = {
+        "image/jpeg": ".jpg",
+        "image/png": ".png",
+        "image/gif": ".gif",
+        "image/webp": ".webp",
+        "application/pdf": ".pdf",
+    }[mime]
+    name = f"idcard-{user.id}-{os.urandom(8).hex()}{suffix}"
+    original = Path(upload.filename or "id-card").name.replace("\x00", "")[:200] or "id-card"
+    path = get_settings().storage_dir / name
+    write_bytes(path, raw)
+    previous = user.id_card_stored
+    user.id_card_stored = name
+    user.id_card_mime = mime
+    user.id_card_name = original
+    db.flush()
+    if previous and previous != name:
+        old = safe_path(get_settings().storage_dir, previous)
+        if old is not None:
+            old.unlink(missing_ok=True)
+    audit(db, actor, "account.id_card", "user", user.id, {"mime": mime})
+    return {"ok": True, "name": original, "mime": mime}
+
+
+@router.get("/api/me/id-card")
+def read_id_card(db: Session = Depends(get_db), actor: dict = Depends(signed_in)):
+    user = db.get(User, actor["user_id"])
+    if user is None or not user.id_card_stored:
+        raise HTTPException(status_code=404, detail="No ID card is stored for this account.")
+    path = safe_path(get_settings().storage_dir, user.id_card_stored)
+    if path is None or not path.is_file():
+        raise HTTPException(status_code=404, detail="No ID card is stored for this account.")
+    disposition = "attachment" if user.id_card_mime == "application/pdf" else "inline"
+    return FileResponse(path, media_type=user.id_card_mime, filename=user.id_card_name or "id-card", content_disposition_type=disposition)

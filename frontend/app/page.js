@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { BrandLogo, IconChevronRight, IconClose, IconMenu } from "../components/BrandSvg";
 import ThemeToggle from "../components/ThemeToggle";
 import { api } from "../lib/api";
+import { FOOTER_DISCLOSURE, FOOTER_OPERATOR, POLICY_LINKS } from "../lib/legalCopy";
 
 const STEPS = [
   ["1", "List the instrument", "Add make, model, photos, and parts. Serial numbers and PDFs stay private."],
@@ -386,15 +387,14 @@ export default function LandingPage() {
 
           <footer className="lp-footer">
             <div className="lp-container">
-              <p className="lp-footer-disclosure">
-                RePair is a listing and candidate-match platform. It does not certify compatibility or safety, recommend counterparties, or handle payments. All decisions stay with the participating institutions.
-              </p>
+              <p className="lp-footer-disclosure">{FOOTER_DISCLOSURE}</p>
               <div className="lp-footer-grid">
                 <div>
                   <a className="lp-footer-brand" href="#top" onClick={(e) => jumpTo(e, "top")} aria-label="RePair — Back to top">
                     <BrandLogo variant="light" compact />
                   </a>
                   <p className="lp-footer-tag">Repairing India&apos;s science by re-pairing its parts.</p>
+                  <p className="lp-footer-tag">{FOOTER_OPERATOR}</p>
                 </div>
                 <div>
                   <h3>Explore</h3>
@@ -403,6 +403,7 @@ export default function LandingPage() {
                     <li><a href="#how" onClick={(e) => jumpTo(e, "how")}>How It Works</a></li>
                     <li><a href="#example" onClick={(e) => jumpTo(e, "example")}>Example</a></li>
                     <li><a href="#network" onClick={(e) => jumpTo(e, "network")}>Network</a></li>
+                    <li><Link href="/faq">FAQs</Link></li>
                   </ul>
                 </div>
                 <div>
@@ -410,6 +411,14 @@ export default function LandingPage() {
                   <ul>
                     <li><Link href="/login">Sign in</Link></li>
                     <li><Link href="/setup">Set up an institute</Link></li>
+                  </ul>
+                </div>
+                <div>
+                  <h3>Policies</h3>
+                  <ul>
+                    {POLICY_LINKS.filter(([href]) => href !== "/faq").map(([href, label]) => (
+                      <li key={href}><Link href={href}>{label}</Link></li>
+                    ))}
                   </ul>
                 </div>
               </div>

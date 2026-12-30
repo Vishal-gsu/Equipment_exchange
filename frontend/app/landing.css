@@ -896,7 +896,7 @@
 
 .lp-footer-grid {
   display: grid;
-  grid-template-columns: 1.4fr 1fr 1fr;
+  grid-template-columns: 1.4fr 1fr 1fr 1fr;
   gap: 1.75rem 2.25rem;
 }
 
@@ -988,6 +988,12 @@
   }
   .lp-header-cta-desktop {
     display: none;
+  }
+}
+
+@media (max-width: 480px) {
+  .lp-footer {
+    padding-bottom: 5rem;
   }
 }
 

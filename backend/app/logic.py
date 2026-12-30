@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from app.llm_log import input_key, record_llm_call
 from app.mail import deliver_unsent, mail_configured
 from app.models import (
     AuditLog,
@@ -41,6 +42,9 @@ logger = logging.getLogger("equip")
 OPERATIONAL = {"down", "condemned", "operational"}
 WORKING = {"fully_working", "partially_working", "not_working"}
 PART_CONDITIONS = {"working", "faulty", "missing"}
+UNREPLIED = ("institute", "requested")
+EXPIRY_DAYS = 14
+HANDOVER_REMINDER_DAYS = 3
 
 
 class RuleError(Exception):
@@ -154,6 +158,7 @@ def load_actor(db: Session, user_id: int) -> dict | None:
         "can_people": is_manager(unique) if hierarchy_on() else "IN" in unique,
         "can_operate": _is_operator(user),
         "hierarchy": hierarchy_on(),
+        "has_id_card": bool(user.id_card_stored),
     }
 
 
@@ -183,6 +188,8 @@ def people(db: Session, actor: dict) -> list[dict]:
     for user in users:
         if user.id == actor["user_id"]:
             continue
+        if not user.password_hash:
+            continue
         person = load_actor(db, user.id)
         rows.append(
             {
@@ -211,6 +218,8 @@ def assign_duty(db: Session, actor: dict, user_id: int, role_code: str) -> None:
     person = db.get(User, user_id)
     if person is None or person.institute_id != actor["institution_id"]:
         raise RuleError("other", "That person is not at your institute.")
+    if not person.password_hash:
+        raise RuleError("denied", "That person still needs to finish Register.")
     existing = db.scalar(
         select(Duty).where(
             Duty.user_id == user_id,
@@ -495,6 +504,9 @@ def _serial_taken(db: Session, institution_id: int, serial: str, except_id: int 
 
 def create_equipment(db: Session, actor: dict, payload: dict) -> Equipment:
     require_role(actor)
+    from app.declarations import SELL_VERSION, record, require_sell
+
+    require_sell(bool(payload.get("declaration")))
     data = _validate_equipment(payload)
     if db.get(Category, data["category_id"]) is None:
         raise RuleError("invalid", "Choose a category.")
@@ -522,6 +534,7 @@ def create_equipment(db: Session, actor: dict, payload: dict) -> Equipment:
     _replace_parts(db, row, parts)
     if status == "approved":
         _admit_for_directory(db, actor, row, wanted)
+    record(db, actor["user_id"], "sell", SELL_VERSION, equipment_id=row.id)
     audit(db, actor, "equipment.create", "equipment", row.id, {"publication_status": row.publication_status})
     if row.publication_status == "draft":
         _notify(
@@ -591,6 +604,30 @@ def _listed(row: Equipment) -> bool:
     return row.publication_status == "approved" and row.offered and row.review_status == "allowed"
 
 
+def _has_offered_part(db: Session, equipment_id: int) -> bool:
+    return db.scalar(
+        select(EquipmentPart.id).where(
+            EquipmentPart.equipment_id == equipment_id,
+            EquipmentPart.offered.is_(True),
+        ).limit(1)
+    ) is not None
+
+
+def _directory_open(db: Session, row: Equipment | None) -> bool:
+    return row is not None and _listed(row) and _has_offered_part(db, row.id)
+
+
+def _close_listing_if_empty(db: Session, row: Equipment | None) -> None:
+    if row is None or not row.offered:
+        return
+    if not _has_offered_part(db, row.id):
+        row.offered = False
+
+
+def _offered_parts(db: Session, equipment_id: int) -> list[dict]:
+    return [part for part in _parts(db, equipment_id) if part["offered"]]
+
+
 def _admit_for_directory(db: Session, actor: dict | None, row: Equipment, wanted: bool) -> None:
     _require_wanted(db, row.category_id, row.equipment_name)
     if wanted:
@@ -598,33 +635,63 @@ def _admit_for_directory(db: Session, actor: dict | None, row: Equipment, wanted
         row.review_note = ""
         row.publication_status = "approved"
         _store_decision(db, row.category_id, row.equipment_name, True, "Already in the catalog.")
+        record_llm_call(
+            db,
+            purpose="listing_review",
+            key=input_key("catalog", row.category_id, fold_match(row.equipment_name)),
+            reused=True,
+        )
         return
     _review_for_directory(db, actor, row)
 
 
-def _review_for_directory(db: Session, actor: dict | None, row: Equipment) -> None:
-    from app.review import review_listing
-
+def _review_fields(db: Session, row: Equipment) -> dict:
     category = db.get(Category, row.category_id)
-    parts = [part["part_name"] for part in _parts(db, row.id)]
-    photo = _latest_file(db, row.id, "image") is not None
-    result = review_listing(
-        category=category.name if category else "",
-        name=row.equipment_name,
-        brand=row.original_brand,
-        model=row.original_model,
-        parts=parts,
-        photo=photo,
-    )
+    return {
+        "category": category.name if category else "",
+        "name": row.equipment_name,
+        "brand": row.original_brand,
+        "model": row.original_model,
+        "parts": [part["part_name"] for part in _parts(db, row.id)],
+        "photo": _latest_file(db, row.id, "image") is not None,
+    }
+
+
+def _apply_stored_review(row: Equipment) -> None:
+    if row.review_status == "allowed":
+        row.publication_status = "approved"
+        return
+    row.publication_status = "draft"
+
+
+def _review_for_directory(db: Session, actor: dict | None, row: Equipment) -> None:
+    from app.review import listing_fingerprint, review_listing
+
+    fields = _review_fields(db, row)
+    fingerprint = listing_fingerprint(**fields)
+    key = input_key("review", row.id, fingerprint)
+    if row.review_fingerprint == fingerprint and row.review_status in {"allowed", "held", "refused"}:
+        record_llm_call(db, purpose="listing_review", key=key, reused=True)
+        _apply_stored_review(row)
+        return
+    from app.llm import configured
+
+    called = configured()
+    result = review_listing(**fields)
+    if called:
+        record_llm_call(db, purpose="listing_review", key=key, reused=False)
     verdict = result["verdict"]
     row.review_note = result.get("reason") or ""
     if verdict == "allow":
         row.review_status = "allowed"
         row.publication_status = "approved"
+        row.review_fingerprint = fingerprint
         _store_decision(db, row.category_id, row.equipment_name, True, row.review_note or "Allowed for the directory.")
         return
     row.publication_status = "draft"
     row.review_status = {"pending": "pending", "hold": "held", "refuse": "refused"}.get(verdict, "held")
+    if row.review_status in {"held", "refused"}:
+        row.review_fingerprint = fingerprint
     if row.review_status == "refused":
         _store_decision(db, row.category_id, row.equipment_name, False, row.review_note or "This equipment is not listed on this portal.")
     if actor is not None:
@@ -647,7 +714,7 @@ def _review_for_directory(db: Session, actor: dict | None, row: Equipment) -> No
             subject, text, html = listing_review_copy(
                 verdict=row.review_status,
                 instrument=row.equipment_name,
-                parts=", ".join(parts) or "the listed parts",
+                parts=", ".join(fields["parts"]) or "the listed parts",
                 reason=row.review_note,
                 link=public_link("/profile"),
             )
@@ -787,16 +854,21 @@ def directory(db: Session, actor: dict, query: str = "", category_id: int = 0) -
             [row.equipment_name, row.original_brand, row.original_model, row.instrument_revision]
         ).lower():
             continue
-        cards.append(equipment_card(db, row, include_serial=False))
+        if not _has_offered_part(db, row.id):
+            continue
+        card = equipment_card(db, row, include_serial=False)
+        card["parts"] = _offered_parts(db, row.id)
+        cards.append(card)
     return cards
 
 
 def directory_one(db: Session, actor: dict, equipment_id: int) -> dict:
     require_role(actor)
     row = db.get(Equipment, equipment_id)
-    if row is None or not _listed(row) or row.institution_id == actor["institution_id"]:
+    if row is None or not _directory_open(db, row) or row.institution_id == actor["institution_id"]:
         raise RuleError("missing", "That listing is not in the directory.")
     card = equipment_card(db, row, include_serial=False)
+    card["parts"] = _offered_parts(db, row.id)
     card["my_equipment"] = [
         {
             "id": item.id,
@@ -814,14 +886,138 @@ def directory_one(db: Session, actor: dict, equipment_id: int) -> dict:
     return card
 
 
+def _as_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value
+
+
+def _waiting_since(row: Inquiry) -> datetime:
+    return _as_utc(row.waiting_since) or _as_utc(row.created_at) or utcnow()
+
+
+def sweep_request_clocks(db: Session) -> None:
+    """Expire unreplied requests after 14 days, then send the 3-day handover reminder."""
+    expire_unreplied(db)
+    retire_handed_over_parts(db)
+    remind_unconfirmed(db)
+
+
+def retire_handed_over_parts(db: Session) -> int:
+    """A confirmed handover takes that spare out of matching, including older rows."""
+    rows = db.scalars(
+        select(Inquiry).where(
+            Inquiry.status == "handed_over",
+            Inquiry.removed_at.is_(None),
+        )
+    ).all()
+    retired = 0
+    for row in rows:
+        target = db.get(Equipment, row.equipment_id)
+        if target is None:
+            continue
+        part = _named_part(db, target.id, row.spare_part_name, row.equipment_part_id)
+        if part is None:
+            continue
+        row.equipment_part_id = part.id
+        if part.offered:
+            part.offered = False
+            part.offer_kind = ""
+            retired += 1
+        _close_listing_if_empty(db, target)
+    if retired:
+        db.flush()
+    return retired
+
+
+def expire_unreplied(db: Session) -> int:
+    cutoff = utcnow() - timedelta(days=EXPIRY_DAYS)
+    rows = db.scalars(
+        select(Inquiry).where(
+            Inquiry.status.in_(UNREPLIED),
+            Inquiry.removed_at.is_(None),
+        )
+    ).all()
+    expired = 0
+    for row in rows:
+        if _waiting_since(row) > cutoff:
+            continue
+        previous = row.status
+        row.status = "expired"
+        row.close_reason = "unreplied_home" if previous == "institute" else "unreplied"
+        row.decision_note = "Expired: no reply in 14 days."
+        row.decided_at = utcnow()
+        audit(db, None, "inquiry.expired", "inquiry", row.id, {"previous": previous})
+        _notify_expiry(db, row, previous)
+        expired += 1
+    if expired:
+        db.flush()
+    return expired
+
+
+def _notify_expiry(db: Session, row: Inquiry, previous: str) -> None:
+    from app.mail import notice_copy, public_link, queue_mail
+
+    target = db.get(Equipment, row.equipment_id)
+    asking_ids = [row.requested_by, *_manager_ids(db, row.requesting_institution_id)]
+    _notify(
+        db,
+        asking_ids,
+        kind="request_expired",
+        title="A spare request expired",
+        body=f"{row.spare_part_name} had no reply in 14 days.",
+        href=f"/requests/{row.id}",
+    )
+    requester = db.get(User, row.requested_by)
+    if requester and requester.email and target is not None:
+        subject, text, html = notice_copy(
+            title="A spare request expired",
+            instrument=target.equipment_name,
+            part=row.spare_part_name,
+            code=request_code(row.id),
+            link=public_link(f"/requests/{row.id}"),
+            extra="There was no reply in 14 days.",
+        )
+        queue_mail(db, user_id=requester.id, to_address=requester.email, subject=subject, text=text, html=html)
+    if previous != "requested" or target is None:
+        return
+    supply_ids = [target.custodian_user_id, *_manager_ids(db, target.institution_id)]
+    _notify(
+        db,
+        supply_ids,
+        kind="request_expired",
+        title="A spare request expired",
+        body=f"{row.spare_part_name} had no reply in 14 days.",
+        href=f"/approvals?request={row.id}",
+    )
+    seen = set()
+    for user_id in supply_ids:
+        user = db.get(User, user_id)
+        if user is None or not user.email or user.id in seen:
+            continue
+        seen.add(user.id)
+        subject, text, html = notice_copy(
+            title="A spare request expired",
+            instrument=target.equipment_name,
+            part=row.spare_part_name,
+            code=request_code(row.id),
+            link=public_link("/approvals"),
+            extra="There was no reply in 14 days.",
+        )
+        queue_mail(db, user_id=user.id, to_address=user.email, subject=subject, text=text, html=html)
+
+
 def create_inquiry(db: Session, actor: dict, equipment_id: int, own_equipment_id: int, spare: str, note: str, need_id: int | None = None) -> Inquiry:
     require_role(actor)
+    sweep_request_clocks(db)
     spare = spare.strip()
     note = note.strip()
     if not spare or not note:
         raise RuleError("invalid", "Name the spare and say which instrument of yours needs it.")
     target = db.get(Equipment, equipment_id)
-    if target is None or not _listed(target) or target.institution_id == actor["institution_id"]:
+    if target is None or not _directory_open(db, target) or target.institution_id == actor["institution_id"]:
         raise RuleError("missing", "That listing is not open for a request.")
     own = db.get(Equipment, own_equipment_id)
     held_here = own is not None and own.institution_id == actor["institution_id"] and (own.publication_status == "approved" or not own.offered)
@@ -845,6 +1041,15 @@ def create_inquiry(db: Session, actor: dict, equipment_id: int, own_equipment_id
                 EquipmentPart.catalog_part_id == need.catalog_part_id,
             )
         )
+    if part is None:
+        named = db.scalar(
+            select(EquipmentPart).where(
+                EquipmentPart.equipment_id == equipment_id,
+                func.lower(EquipmentPart.part_name) == spare.lower(),
+            )
+        )
+        if named is not None and not named.offered:
+            raise RuleError("missing", "That spare is not offered.")
     waiting = db.scalar(
         select(Inquiry.id).where(
             Inquiry.requesting_institution_id == actor["institution_id"],
@@ -866,6 +1071,7 @@ def create_inquiry(db: Session, actor: dict, equipment_id: int, own_equipment_id
         status=status,
         request_note=note[:1000],
         spare_part_name=spare[:120],
+        waiting_since=utcnow(),
     )
     db.add(row)
     db.flush()
@@ -907,7 +1113,10 @@ def _visible_inquiries(db: Session, actor: dict) -> list[Inquiry]:
         outgoing = row.requesting_institution_id == actor["institution_id"] and (
             manager or row.requested_by == actor["user_id"]
         )
-        incoming = manager and target.institution_id == actor["institution_id"] and row.status not in ("institute", "home_refused")
+        hidden_from_holder = row.status in ("institute", "home_refused") or (
+            row.status == "expired" and row.close_reason == "unreplied_home"
+        )
+        incoming = manager and target.institution_id == actor["institution_id"] and not hidden_from_holder
         if outgoing or incoming:
             visible.append(row)
     return visible
@@ -927,18 +1136,20 @@ def _inquiry_view(db: Session, actor: dict, row: Inquiry) -> dict:
     labels = {
         ("outgoing", "institute"): "Waiting for your institute approval",
         ("outgoing", "requested"): "Waiting from other institute",
-        ("outgoing", "approved"): "Accepted",
+        ("outgoing", "approved"): "Contact shared",
         ("outgoing", "chosen"): "We will take this part",
         ("outgoing", "handed_over"): "Part handed over",
         ("outgoing", "closed"): "Closed: another institute was chosen",
         ("outgoing", "refused"): "Refused",
         ("outgoing", "home_refused"): "Refused by your institute",
+        ("outgoing", "expired"): "Expired: no reply in 14 days",
         ("incoming", "requested"): "Waiting for your approval",
-        ("incoming", "approved"): "Accepted",
+        ("incoming", "approved"): "Contact shared",
         ("incoming", "chosen"): "The other institute will take this part",
         ("incoming", "handed_over"): "Part handed over",
         ("incoming", "closed"): "Closed: another institute was chosen",
         ("incoming", "refused"): "Refused",
+        ("incoming", "expired"): "Expired: no reply in 14 days",
     }
     side = "incoming" if incoming else "outgoing"
     contact = []
@@ -984,7 +1195,7 @@ def _inquiry_view(db: Session, actor: dict, row: Inquiry) -> dict:
         "can_decide": incoming and row.status == "requested" and is_manager(actor["roles"]),
         "can_choose": (not incoming) and row.status == "approved",
         "can_hand_over": incoming and row.status in ("approved", "chosen") and is_manager(actor["roles"]),
-        "can_ask_again": row.status in ("approved", "refused", "home_refused", "closed"),
+        "can_ask_again": row.status in ("approved", "refused", "home_refused", "closed", "expired"),
     }
 
 
@@ -1009,6 +1220,7 @@ def _nodal_contacts(db: Session, institution_id: int) -> list[dict]:
 
 def list_inquiries(db: Session, actor: dict, side: str) -> list[dict]:
     require_role(actor)
+    sweep_request_clocks(db)
     if side == "approvals" and not is_manager(actor["roles"]):
         raise RuleError("denied", "Approvals are for the institute admin and the nodal officer.")
     views = []
@@ -1025,11 +1237,13 @@ def list_inquiries(db: Session, actor: dict, side: str) -> list[dict]:
 def release_inquiry(db: Session, actor: dict, inquiry_id: int, send: bool, note: str) -> Inquiry:
     require_role(actor)
     _require_manager(actor)
+    sweep_request_clocks(db)
     row = db.get(Inquiry, inquiry_id)
     if row is None or row.requesting_institution_id != actor["institution_id"] or row.status != "institute":
         raise RuleError("denied", "This request is not waiting for your institute.")
     if send:
         row.status = "requested"
+        row.waiting_since = utcnow()
         audit(db, actor, "inquiry.release", "inquiry", row.id, {})
         target = db.get(Equipment, row.equipment_id)
         if target is not None:
@@ -1068,6 +1282,7 @@ def decide_inquiry(db: Session, actor: dict, inquiry_id: int, decision: str, not
         raise RuleError("denied", "Accept or refuse this request.")
     if decision == "refused" and not note.strip():
         raise RuleError("invalid", "A refusal needs a note.")
+    sweep_request_clocks(db)
     row = db.get(Inquiry, inquiry_id)
     target = db.get(Equipment, row.equipment_id) if row else None
     if row is None or target is None or target.institution_id != actor["institution_id"] or row.status != "requested":
@@ -1081,13 +1296,16 @@ def decide_inquiry(db: Session, actor: dict, inquiry_id: int, decision: str, not
         db,
         [row.requested_by],
         kind="request_decided",
-        title="The request was accepted" if decision == "approved" else "The request was refused",
-        body=row.spare_part_name,
+        title="Contact was shared" if decision == "approved" else "The request was refused",
+        body=row.spare_part_name if decision != "approved" else f"{row.spare_part_name}. This is contact permission, not a completed transfer.",
         href=f"/requests/{row.id}",
     )
     if decision == "approved":
         contact = _contact_line(db, target.institution_id, row.decided_by)
-        _queue_request_mail(db, row, "A request was accepted", extra=contact, to_requester=True)
+        extra = "This is permission to share contact. It is not a completed transfer."
+        if contact:
+            extra = f"{extra} {contact}"
+        _queue_request_mail(db, row, "Contact was shared", extra=extra, to_requester=True)
     else:
         _queue_request_mail(db, row, "A request was refused", extra=row.decision_note, to_requester=True)
     return row
@@ -1174,6 +1392,19 @@ def choose_inquiry(db: Session, actor: dict, inquiry_id: int) -> Inquiry:
     return row
 
 
+def _named_part(db: Session, equipment_id: int, spare: str, part_id: int | None) -> EquipmentPart | None:
+    if part_id:
+        part = db.get(EquipmentPart, part_id)
+        if part is not None and part.equipment_id == equipment_id:
+            return part
+    return db.scalar(
+        select(EquipmentPart).where(
+            EquipmentPart.equipment_id == equipment_id,
+            func.lower(EquipmentPart.part_name) == spare.lower(),
+        )
+    )
+
+
 def hand_over_inquiry(db: Session, actor: dict, inquiry_id: int) -> Inquiry:
     """Seller marks the part handed over. The same part cannot go to two buyers."""
     require_role(actor)
@@ -1182,37 +1413,40 @@ def hand_over_inquiry(db: Session, actor: dict, inquiry_id: int) -> Inquiry:
     target = db.get(Equipment, row.equipment_id) if row else None
     if row is None or target is None or target.institution_id != actor["institution_id"] or row.status not in ("approved", "chosen"):
         raise RuleError("denied", "This request is not waiting for handover.")
-    if row.equipment_part_id:
+    part = _named_part(db, target.id, row.spare_part_name, row.equipment_part_id)
+    if part is not None:
+        row.equipment_part_id = part.id
         taken = db.scalar(
             select(Inquiry.id).where(
-                Inquiry.equipment_part_id == row.equipment_part_id,
+                Inquiry.equipment_part_id == part.id,
                 Inquiry.id != row.id,
                 Inquiry.status == "handed_over",
             )
         )
         if taken:
             raise RuleError("denied", "That part has already been handed over.")
-        part = db.get(EquipmentPart, row.equipment_part_id)
-        if part is not None:
-            part.offered = False
-            part.offer_kind = ""
+        part.offered = False
+        part.offer_kind = ""
+        db.flush()
+        _close_listing_if_empty(db, target)
     row.status = "handed_over"
     if row.need_id:
         need = db.get(PartNeed, row.need_id)
         if need is not None and need.status == "open":
             need.status = "fulfilled"
-        others = db.scalars(
-            select(Inquiry).where(
-                Inquiry.equipment_part_id == row.equipment_part_id,
-                Inquiry.id != row.id,
-                Inquiry.removed_at.is_(None),
-                Inquiry.status.in_(("institute", "requested", "approved", "chosen")),
-            )
-        ).all() if row.equipment_part_id else []
-        for other in others:
-            other.status = "closed"
-            other.close_reason = "handed_over"
-            other.decision_note = "Closed: the part was handed over"
+    others = db.scalars(
+        select(Inquiry).where(
+            Inquiry.equipment_id == target.id,
+            Inquiry.id != row.id,
+            Inquiry.removed_at.is_(None),
+            Inquiry.status.in_(("institute", "requested", "approved", "chosen")),
+            func.lower(Inquiry.spare_part_name) == row.spare_part_name.lower(),
+        )
+    ).all()
+    for other in others:
+        other.status = "closed"
+        other.close_reason = "handed_over"
+        other.decision_note = "Closed: the part was handed over"
     audit(
         db,
         actor,
@@ -1225,11 +1459,9 @@ def hand_over_inquiry(db: Session, actor: dict, inquiry_id: int) -> Inquiry:
 
 
 def remind_unconfirmed(db: Session) -> int:
-    from datetime import timedelta
-
     from app.mail import notice_copy, public_link, queue_mail
 
-    cutoff = utcnow() - timedelta(days=3)
+    cutoff = utcnow() - timedelta(days=HANDOVER_REMINDER_DAYS)
     rows = db.scalars(
         select(Inquiry).where(
             Inquiry.status.in_(("approved", "chosen")),
@@ -1301,19 +1533,96 @@ def fold_match(value: str) -> str:
     return " ".join((value or "").lower().split())
 
 
+UNRECORDED_PART_FIELDS = (
+    "component make",
+    "component model",
+    "OEM part number",
+    "specs",
+    "quantity",
+)
+
+
+def unrecorded_part_fields() -> list[str]:
+    """Part fields the portal does not store yet. Cards show them as missing."""
+    return list(UNRECORDED_PART_FIELDS)
+
+
+def _listed_offer_rows(db: Session, except_institution_id: int) -> list[Equipment]:
+    return list(
+        db.scalars(
+            select(Equipment).where(
+                Equipment.publication_status == "approved",
+                Equipment.review_status == "allowed",
+                Equipment.offered.is_(True),
+                Equipment.institution_id != except_institution_id,
+            )
+        ).all()
+    )
+
+
+def _match_cards(
+    db: Session,
+    rows: list[Equipment],
+    part_by_equipment: dict[int, EquipmentPart],
+    *,
+    source: str,
+    match_label: str,
+    needs_technical_check: bool,
+) -> list[dict]:
+    if not rows:
+        return []
+    ids = [row.id for row in rows]
+    institutes = {
+        item.id: item
+        for item in db.scalars(select(Institute).where(Institute.id.in_({row.institution_id for row in rows}))).all()
+    }
+    categories = {
+        item.id: item
+        for item in db.scalars(select(Category).where(Category.id.in_({row.category_id for row in rows}))).all()
+    }
+    images = {}
+    for image in db.scalars(
+        select(EquipmentFile).where(EquipmentFile.equipment_id.in_(ids), EquipmentFile.kind == "image").order_by(EquipmentFile.id)
+    ).all():
+        images[image.equipment_id] = image
+    found = []
+    missing = unrecorded_part_fields()
+    for row in rows:
+        part = part_by_equipment.get(row.id)
+        if part is None:
+            continue
+        institute = institutes.get(row.institution_id)
+        category = categories.get(row.category_id)
+        image = images.get(row.id)
+        found.append(
+            {
+                "equipment_id": row.id,
+                "equipment_part_id": part.id,
+                "equipment_name": row.equipment_name,
+                "original_brand": row.original_brand,
+                "original_model": row.original_model,
+                "institution_name": institute.name if institute else "",
+                "city": institute.city if institute else "",
+                "category_name": category.name if category else "",
+                "part_name": part.part_name,
+                "offer_kind": part.offer_kind or "sell",
+                "price_inr": _price_out(part.price_inr),
+                "image_id": image.id if image else None,
+                "source": source,
+                "match_label": match_label,
+                "needs_technical_check": needs_technical_check,
+                "missing_fields": missing,
+            }
+        )
+    found.sort(key=lambda item: (item["institution_name"], item["equipment_name"]))
+    return found
+
+
 def exact_matches(db: Session, *, catalog_model_id: int | None, catalog_part_id: int | None, except_institution_id: int) -> list[dict]:
     """Same catalog instrument and the same catalog part. Brand and model stay on the card."""
     if not catalog_model_id or not catalog_part_id:
         return []
-    rows = db.scalars(
-        select(Equipment).where(
-            Equipment.publication_status == "approved",
-            Equipment.review_status == "allowed",
-            Equipment.offered.is_(True),
-            Equipment.catalog_model_id == catalog_model_id,
-            Equipment.institution_id != except_institution_id,
-        )
-    ).all()
+    rows = [row for row in _listed_offer_rows(db, except_institution_id) if row.catalog_model_id == catalog_model_id]
     if not rows:
         return []
     ids = [row.id for row in rows]
@@ -1325,40 +1634,83 @@ def exact_matches(db: Session, *, catalog_model_id: int | None, catalog_part_id:
         )
     ).all()
     part_by_equipment = {part.equipment_id: part for part in parts}
-    institutes = {
-        item.id: item
-        for item in db.scalars(select(Institute).where(Institute.id.in_({row.institution_id for row in rows}))).all()
-    }
-    images = {}
-    for image in db.scalars(
-        select(EquipmentFile).where(EquipmentFile.equipment_id.in_(ids), EquipmentFile.kind == "image").order_by(EquipmentFile.id)
-    ).all():
-        images[image.equipment_id] = image
-    found = []
-    for row in rows:
-        part = part_by_equipment.get(row.id)
-        if part is None:
+    return _match_cards(
+        db,
+        rows,
+        part_by_equipment,
+        source="exact",
+        match_label="Exact match",
+        needs_technical_check=False,
+    )
+
+
+def possible_matches(
+    db: Session,
+    *,
+    catalog_model_id: int | None,
+    part_name: str,
+    except_institution_id: int,
+    skip_equipment_ids: set[int] | None = None,
+) -> list[dict]:
+    """Same spare name on a different catalog instrument. Not an exact match."""
+    key = fold_match(part_name)
+    if not key:
+        return []
+    skip = skip_equipment_ids or set()
+    rows = []
+    for row in _listed_offer_rows(db, except_institution_id):
+        if row.id in skip:
             continue
-        institute = institutes.get(row.institution_id)
-        image = images.get(row.id)
-        found.append(
-            {
-                "equipment_id": row.id,
-                "equipment_part_id": part.id,
-                "equipment_name": row.equipment_name,
-                "original_brand": row.original_brand,
-                "original_model": row.original_model,
-                "institution_name": institute.name if institute else "",
-                "city": institute.city if institute else "",
-                "part_name": part.part_name,
-                "offer_kind": part.offer_kind or "sell",
-                "price_inr": _price_out(part.price_inr),
-                "image_id": image.id if image else None,
-                "source": "exact",
-            }
+        if catalog_model_id and row.catalog_model_id == catalog_model_id:
+            continue
+        rows.append(row)
+    if not rows:
+        return []
+    ids = [row.id for row in rows]
+    parts = db.scalars(
+        select(EquipmentPart).where(
+            EquipmentPart.equipment_id.in_(ids),
+            EquipmentPart.offered.is_(True),
         )
-    found.sort(key=lambda item: (item["institution_name"], item["equipment_name"]))
-    return found
+    ).all()
+    part_by_equipment: dict[int, EquipmentPart] = {}
+    for part in parts:
+        if fold_match(part.part_name) != key:
+            continue
+        part_by_equipment.setdefault(part.equipment_id, part)
+    matched_rows = [row for row in rows if row.id in part_by_equipment]
+    return _match_cards(
+        db,
+        matched_rows,
+        part_by_equipment,
+        source="possible",
+        match_label="Possible match",
+        needs_technical_check=True,
+    )
+
+
+def matches_for_need(
+    db: Session,
+    *,
+    catalog_model_id: int | None,
+    catalog_part_id: int | None,
+    part_name: str,
+    except_institution_id: int,
+) -> tuple[list[dict], list[dict]]:
+    exact = exact_matches(
+        db,
+        catalog_model_id=catalog_model_id,
+        catalog_part_id=catalog_part_id,
+        except_institution_id=except_institution_id,
+    )
+    possible = possible_matches(
+        db,
+        catalog_model_id=catalog_model_id,
+        part_name=part_name,
+        except_institution_id=except_institution_id,
+        skip_equipment_ids={item["equipment_id"] for item in exact},
+    )
+    return exact, possible
 
 
 def listing_report(db: Session, equipment: Equipment) -> dict:
@@ -1502,6 +1854,7 @@ def _suggest_matches(db: Session, equipment: Equipment, offered_parts: list[Equi
         select(PartNeed).where(PartNeed.status == "open", PartNeed.institution_id != equipment.institution_id)
     ).all()
     candidates = []
+    reused_pairs = 0
     for need in needs:
         held = db.get(Equipment, need.equipment_id)
         if held is None or held.category_id != equipment.category_id:
@@ -1513,10 +1866,18 @@ def _suggest_matches(db: Session, equipment: Equipment, offered_parts: list[Equi
             )
         )
         if seen:
+            reused_pairs += 1
             continue
         candidates.append((need, held))
     candidates = candidates[:30]
     if not candidates:
+        if reused_pairs:
+            record_llm_call(
+                db,
+                purpose="match_suggestion",
+                key=input_key("suggestion", equipment.id),
+                reused=True,
+            )
         return
     lines = [f"{need.id} | {held.equipment_name} | {need.part_name}" for need, held in candidates]
     offered = ", ".join(part.part_name for part in offered_parts)
@@ -1533,8 +1894,20 @@ def _suggest_matches(db: Session, equipment: Equipment, offered_parts: list[Equi
             + "\n".join(lines)
             + '\nReturn {"need_ids": []} containing only ids that are the same kind of instrument and the same spare part. Spelling differences count. Different instruments do not.',
         )
+        record_llm_call(
+            db,
+            purpose="match_suggestion",
+            key=input_key("suggestion", equipment.id, *[need.id for need, _held in candidates]),
+            reused=False,
+        )
     except Exception:
         logger.exception("suggestion skipped")
+        record_llm_call(
+            db,
+            purpose="match_suggestion",
+            key=input_key("suggestion", equipment.id, *[need.id for need, _held in candidates]),
+            reused=False,
+        )
         return
     allowed = {need.id for need, _held in candidates}
     raw_ids = data.get("need_ids") if isinstance(data, dict) else []
@@ -1682,7 +2055,9 @@ def prepare_catalog(db: Session, category_id: int, name: str, brand: str = "", m
     if category is None or len(typed) < 2:
         raise RuleError("invalid", "Choose a category and name the instrument.")
     decided = _decision(db, category_id, typed)
+    prepare_key = input_key("prepare", category_id, fold_match(typed))
     if decided is not None and not decided.allowed:
+        record_llm_call(db, purpose="catalog_prepare", key=prepare_key, reused=True)
         return {
             "allowed": False,
             "known": False,
@@ -1712,6 +2087,7 @@ def prepare_catalog(db: Session, category_id: int, name: str, brand: str = "", m
         if decided is None:
             _store_decision(db, category_id, exact.name, True, "Already in the catalog.")
         view = _catalog_view(db, exact)
+        record_llm_call(db, purpose="catalog_prepare", key=prepare_key, reused=True)
         return {
             "allowed": True,
             "known": True,
@@ -1733,8 +2109,10 @@ def prepare_catalog(db: Session, category_id: int, name: str, brand: str = "", m
         from app.prompts import PREPARE_SYSTEM, prepare_user
 
         data = complete_json(PREPARE_SYSTEM, prepare_user(category.name, typed, brand.strip(), model.strip()))
+        record_llm_call(db, purpose="catalog_prepare", key=prepare_key, reused=False)
     except Exception as exc:
         logger.exception("instrument prepare failed")
+        record_llm_call(db, purpose="catalog_prepare", key=prepare_key, reused=False)
         raise RuleError("invalid", "This instrument could not be checked. Try Next again.") from exc
     reason = str(data.get("reason") or "").strip()[:400]
     if not _allow_flag(data.get("allow")):
@@ -1776,10 +2154,25 @@ def suggest_catalog(db: Session, category_id: int, name: str) -> dict:
             CatalogModel.name_key == fold_match(typed),
         )
     )
+    suggest_key = input_key("suggest", category_id, fold_match(typed))
+    decided = _decision(db, category_id, typed)
+    if decided is not None and not decided.allowed:
+        record_llm_call(db, purpose="catalog_suggest", key=suggest_key, reused=True)
+        return {
+            "id": None,
+            "name": typed,
+            "category_id": category_id,
+            "parts": [],
+            "configured": configured(),
+            "called": False,
+            "allowed": False,
+            "reason": decided.reason or "This equipment is not listed on this portal.",
+        }
     if existing is not None:
         view = _catalog_view(db, existing)
         view["configured"] = configured()
         view["called"] = False
+        record_llm_call(db, purpose="catalog_suggest", key=suggest_key, reused=True)
         return view
     if not configured():
         return {"id": None, "name": typed, "category_id": category_id, "parts": [], "configured": False, "called": False}
@@ -1787,8 +2180,10 @@ def suggest_catalog(db: Session, category_id: int, name: str) -> dict:
         from app.prompts import CATALOG_SYSTEM, catalog_user
 
         data = complete_json(CATALOG_SYSTEM, catalog_user(category.name, typed))
+        record_llm_call(db, purpose="catalog_suggest", key=suggest_key, reused=False)
     except Exception as exc:
         logger.exception("catalog suggestion failed")
+        record_llm_call(db, purpose="catalog_suggest", key=suggest_key, reused=False)
         raise RuleError("invalid", "The part list could not be prepared. You can add the parts yourself.") from exc
     canonical = str(data.get("name") or typed).strip()[:160] or typed
     model = CatalogModel(category_id=category_id, name=canonical, name_key=fold_match(typed)[:160])
@@ -1812,6 +2207,9 @@ def suggest_catalog(db: Session, category_id: int, name: str) -> dict:
 
 def create_need(db: Session, actor: dict, payload: dict) -> dict:
     require_role(actor)
+    from app.declarations import BUY_VERSION, record, require_buy
+
+    require_buy(bool(payload.get("declaration")))
     extra_parts = payload.get("parts") if isinstance(payload.get("parts"), list) else []
     part_name = (payload.get("part_name") or "").strip()
     note = (payload.get("note") or "").strip()
@@ -1828,6 +2226,16 @@ def create_need(db: Session, actor: dict, payload: dict) -> dict:
     if _serial_taken(db, actor["institution_id"], data["serial_number"]):
         raise RuleError("serial", "That serial is already registered for your institution.")
     data.pop("parts")
+    prepared = prepare_catalog(
+        db,
+        data["category_id"],
+        data["equipment_name"],
+        data.get("original_brand") or "",
+        data.get("original_model") or "",
+    )
+    if not prepared.get("allowed"):
+        db.commit()
+        raise RuleError("invalid", prepared.get("reason") or "This equipment is not listed on this portal.")
     _require_wanted(db, data["category_id"], data["equipment_name"])
     model = _bind_model(db, data["category_id"], data["equipment_name"], _optional_id(payload.get("catalog_model_id")))
     catalog_part = _bind_part(db, model, part_name, _optional_id(payload.get("catalog_part_id")))
@@ -1864,17 +2272,25 @@ def create_need(db: Session, actor: dict, payload: dict) -> dict:
     )
     db.add(need)
     db.flush()
+    record(db, actor["user_id"], "buy", BUY_VERSION, equipment_id=row.id, need_id=need.id)
     audit(db, actor, "need.create", "part_need", need.id, {"equipment_id": row.id, "notify": need.notify})
-    matches = exact_matches(
+    matches, possible = matches_for_need(
         db,
         catalog_model_id=row.catalog_model_id,
         catalog_part_id=need.catalog_part_id,
+        part_name=need.part_name,
         except_institution_id=actor["institution_id"],
     )
     count = len(matches)
     if count:
         title = "Available"
         body = f"{count} institute{'s' if count != 1 else ''} listed {need.part_name} for {row.equipment_name}."
+    elif possible:
+        title = "Possible match"
+        body = (
+            f"{need.part_name} is listed on a different instrument. "
+            "This needs a technical check. It is not an exact match."
+        )
     else:
         title = "Not available"
         body = f"No other institute has listed {need.part_name} for {row.equipment_name} yet."
@@ -1886,6 +2302,7 @@ def create_need(db: Session, actor: dict, payload: dict) -> dict:
         "notify": need.notify,
         "available": count > 0,
         "matches": matches,
+        "possible_matches": possible,
         "mail_configured": mail_configured(),
         "needs": [{"id": need.id, "part_name": need.part_name}],
     }
@@ -1973,12 +2390,14 @@ def list_my_needs(db: Session, actor: dict) -> list[dict]:
             "original_brand": equipment.original_brand if equipment else "",
             "original_model": equipment.original_model if equipment else "",
             "matches": [],
+            "possible_matches": [],
         }
         if need.status == "open" and equipment is not None:
-            view["matches"] = exact_matches(
+            view["matches"], view["possible_matches"] = matches_for_need(
                 db,
                 catalog_model_id=equipment.catalog_model_id,
                 catalog_part_id=need.catalog_part_id,
+                part_name=need.part_name,
                 except_institution_id=actor["institution_id"],
             )
         views.append(view)
@@ -1986,7 +2405,7 @@ def list_my_needs(db: Session, actor: dict) -> list[dict]:
 
 
 def _match_rank(status: str) -> int:
-    order = {"approved": 0, "chosen": 0, "handed_over": 0, "institute": 1, "requested": 1, "": 2, "refused": 3, "home_refused": 3, "closed": 4}
+    order = {"approved": 0, "chosen": 0, "handed_over": 0, "institute": 1, "requested": 1, "": 2, "refused": 3, "home_refused": 3, "closed": 4, "expired": 4}
     return order.get(status, 5)
 
 
@@ -1996,11 +2415,13 @@ def _match_label(status: str) -> str:
         "institute": "Waiting",
         "requested": "Waiting",
         "approved": "Accepted",
-        "chosen": "Accepted",
-        "handed_over": "Accepted",
+        "chosen": "Chosen",
+        "handed_over": "Handed over",
+        "expired": "Expired",
         "refused": "Refused",
         "home_refused": "Refused",
         "closed": "Closed",
+        "expired": "Expired",
     }.get(status, "Request")
 
 
@@ -2009,7 +2430,7 @@ def _request_states(db: Session, institution_id: int) -> dict:
         select(Inquiry).where(
             Inquiry.requesting_institution_id == institution_id,
             Inquiry.removed_at.is_(None),
-        )
+        ).order_by(Inquiry.id)
     ).all()
     found = {}
     for row in rows:
@@ -2031,6 +2452,37 @@ def _request_states(db: Session, institution_id: int) -> dict:
     return found
 
 
+def _need_requests(db: Session, actor: dict, need: PartNeed) -> list[dict]:
+    rows = db.scalars(
+        select(Inquiry).where(
+            Inquiry.need_id == need.id,
+            Inquiry.requesting_institution_id == actor["institution_id"],
+            Inquiry.removed_at.is_(None),
+        )
+    ).all()
+    views = []
+    for row in rows:
+        view = _inquiry_view(db, actor, row)
+        views.append(
+            {
+                "id": view["id"],
+                "code": view["code"],
+                "status": view["status"],
+                "label": view["label"],
+                "spare_part_name": view["spare_part_name"],
+                "decision_note": view["decision_note"],
+                "equipment_name": view["equipment_name"],
+                "original_brand": view["original_brand"],
+                "original_model": view["original_model"],
+                "owner_name": view["owner_name"],
+                "contact": view["contact"],
+                "handover": view["handover"],
+            }
+        )
+    views.sort(key=lambda item: (_match_rank(item.get("status") or ""), item["id"]))
+    return views
+
+
 def _open_request_pairs(db: Session, institution_id: int) -> set[tuple[int, str]]:
     rows = db.scalars(
         select(Inquiry).where(
@@ -2048,6 +2500,7 @@ def auto_matches(db: Session, actor: dict, need_id: int = 0) -> list[dict]:
     again on every visit, so a listing approved later shows up without a new ask.
     """
     require_role(actor)
+    sweep_request_clocks(db)
     stmt = select(PartNeed).where(PartNeed.institution_id == actor["institution_id"])
     if need_id:
         stmt = stmt.where(PartNeed.id == need_id, PartNeed.status.in_(("open", "fulfilled")))
@@ -2067,13 +2520,14 @@ def auto_matches(db: Session, actor: dict, need_id: int = 0) -> list[dict]:
             continue
         category = db.get(Category, equipment.category_id)
         held_image = _latest_file(db, equipment.id, "image")
-        matches = exact_matches(
+        matches, possible = matches_for_need(
             db,
             catalog_model_id=equipment.catalog_model_id,
             catalog_part_id=need.catalog_part_id,
+            part_name=need.part_name,
             except_institution_id=actor["institution_id"],
         )
-        for match in matches:
+        for match in [*matches, *possible]:
             match["requested"] = (match["equipment_id"], need.part_name.lower()) in waiting
             state = states.get((need.id, match["equipment_id"])) or states.get((0, match["equipment_id"], need.part_name.lower()))
             match["request_status"] = state["status"] if state else ""
@@ -2083,6 +2537,10 @@ def auto_matches(db: Session, actor: dict, need_id: int = 0) -> list[dict]:
             match["contact"] = state["contact"] if state else []
             match["request_label"] = _match_label(match["request_status"])
         matches.sort(key=lambda item: (_match_rank(item.get("request_status") or ""), item["institution_name"]))
+        possible.sort(key=lambda item: (_match_rank(item.get("request_status") or ""), item["institution_name"]))
+        requests = _need_requests(db, actor, need)
+        counts = _request_counts([row["status"] for row in requests])
+        institutes = {item["institution_name"] for item in [*matches, *possible] if item.get("institution_name")}
         board.append(
             {
                 "id": need.id,
@@ -2095,7 +2553,14 @@ def auto_matches(db: Session, actor: dict, need_id: int = 0) -> list[dict]:
                 "category_name": category.name if category else "",
                 "image_id": held_image.id if held_image else None,
                 "match_count": len(matches),
+                "possible_count": len(possible),
+                "institute_count": len(institutes),
+                "request_sent": counts["requested"],
+                "request_accepted": counts["accepted"] + counts["chosen"] + counts["handed_over"],
+                "request_counts": counts,
+                "requests": requests,
                 "matches": matches,
+                "possible_matches": possible,
             }
         )
     if need_id and not board:
@@ -2142,13 +2607,17 @@ def remove_inquiry(db: Session, actor: dict, inquiry_id: int) -> None:
 
 def get_inquiry(db: Session, actor: dict, inquiry_id: int) -> dict:
     require_role(actor)
+    sweep_request_clocks(db)
     row = db.get(Inquiry, inquiry_id)
     if row is None or row.removed_at is not None:
         raise RuleError("missing", "That request is not on your list.")
     view = _inquiry_view(db, actor, row)
+    hidden_from_holder = row.status in ("institute", "home_refused") or (
+        row.status == "expired" and row.close_reason == "unreplied_home"
+    )
     allowed = view["side"] == "outgoing" and row.requesting_institution_id == actor["institution_id"]
     if view["side"] == "incoming":
-        allowed = is_manager(actor["roles"])
+        allowed = is_manager(actor["roles"]) and not hidden_from_holder
     if not allowed or (not is_manager(actor["roles"]) and row.requested_by != actor["user_id"] and view["side"] == "outgoing"):
         raise RuleError("missing", "That request is not on your list.")
     return view
@@ -2175,6 +2644,7 @@ def withdraw_need(db: Session, actor: dict, need_id: int) -> None:
 
 def list_notifications(db: Session, actor: dict) -> dict:
     require_role(actor)
+    sweep_request_clocks(db)
     rows = db.scalars(
         select(Notification).where(Notification.user_id == actor["user_id"]).order_by(Notification.id.desc()).limit(100)
     ).all()
@@ -2242,9 +2712,9 @@ def shared_contact(db: Session, actor: dict) -> dict:
     require_role(actor)
     people_rows = _nodal_contacts(db, actor["institution_id"])
     if people_rows:
-        line = "After another institute accepts, they see these people."
+        line = "After another institute accepts, they see these people. That is contact permission, not a completed transfer."
     else:
-        line = "After a request is accepted, the other institute sees the person who accepted."
+        line = "After a request is accepted, the other institute sees the person who accepted. That is contact permission, not a completed transfer."
     return {"people": people_rows, "line": line, "mail_configured": mail_configured()}
 
 
@@ -2285,15 +2755,24 @@ def _count(db: Session, statement) -> int:
 
 
 def _request_counts(statuses: list[str]) -> dict:
+    requested = len(statuses)
     waiting = sum(1 for status in statuses if status in ("institute", "requested"))
-    accepted = sum(1 for status in statuses if status in ("approved", "chosen", "handed_over"))
+    accepted = sum(1 for status in statuses if status == "approved")
+    chosen = sum(1 for status in statuses if status == "chosen")
     refused = sum(1 for status in statuses if status in ("refused", "home_refused"))
-    decided = accepted + refused
+    expired = sum(1 for status in statuses if status == "expired")
+    handed_over = sum(1 for status in statuses if status == "handed_over")
+    accepted_any = accepted + chosen + handed_over
+    decided = accepted_any + refused
     return {
+        "requested": requested,
         "waiting": waiting,
         "accepted": accepted,
+        "chosen": chosen,
         "refused": refused,
-        "acceptance_rate": round(100 * accepted / decided) if decided else None,
+        "expired": expired,
+        "handed_over": handed_over,
+        "acceptance_rate": round(100 * accepted_any / decided) if decided else None,
     }
 
 
@@ -2301,6 +2780,7 @@ def admin_summary(db: Session, actor: dict) -> dict:
     """Counts for the institute admin. Serials, phones, and other institutes' notes stay out."""
     require_role(actor)
     _require_manager(actor)
+    sweep_request_clocks(db)
     institute_id = actor["institution_id"]
     listed = (
         Equipment.institution_id == institute_id,
@@ -2402,6 +2882,10 @@ def admin_summary(db: Session, actor: dict) -> dict:
             "institutes": _count(db, select(func.count(Institute.id))),
             "listed_instruments": _count(db, select(func.count(Equipment.id)).where(*exchange_listed)),
             "open_spare_asks": _count(db, select(func.count(PartNeed.id)).where(PartNeed.status == "open")),
+            "requests_requested": _count(
+                db,
+                select(func.count(Inquiry.id)).where(Inquiry.removed_at.is_(None)),
+            ),
             "requests_waiting": _count(
                 db,
                 select(func.count(Inquiry.id)).where(
@@ -2413,7 +2897,35 @@ def admin_summary(db: Session, actor: dict) -> dict:
                 db,
                 select(func.count(Inquiry.id)).where(
                     Inquiry.removed_at.is_(None),
-                    Inquiry.status.in_(("approved", "chosen", "handed_over")),
+                    Inquiry.status == "approved",
+                ),
+            ),
+            "requests_chosen": _count(
+                db,
+                select(func.count(Inquiry.id)).where(
+                    Inquiry.removed_at.is_(None),
+                    Inquiry.status == "chosen",
+                ),
+            ),
+            "requests_refused": _count(
+                db,
+                select(func.count(Inquiry.id)).where(
+                    Inquiry.removed_at.is_(None),
+                    Inquiry.status.in_(("refused", "home_refused")),
+                ),
+            ),
+            "requests_expired": _count(
+                db,
+                select(func.count(Inquiry.id)).where(
+                    Inquiry.removed_at.is_(None),
+                    Inquiry.status == "expired",
+                ),
+            ),
+            "requests_handed_over": _count(
+                db,
+                select(func.count(Inquiry.id)).where(
+                    Inquiry.removed_at.is_(None),
+                    Inquiry.status == "handed_over",
                 ),
             ),
         },
@@ -2457,23 +2969,30 @@ def operator_review(db: Session, actor: dict, equipment_id: int, action: str, re
     row = db.get(Equipment, equipment_id)
     if row is None or row.record_kind != "offer":
         raise RuleError("missing", "That listing is not on the portal.")
+    from app.review import listing_fingerprint
+
+    fingerprint = listing_fingerprint(**_review_fields(db, row))
     if action == "allow":
         row.review_status = "allowed"
         row.publication_status = "approved"
         row.review_note = reason.strip()[:400]
+        row.review_fingerprint = fingerprint
         announce_listing(db, row)
     elif action == "hold":
         row.review_status = "held"
         row.publication_status = "draft"
         row.review_note = reason.strip()[:400] or "Held by the portal operator."
+        row.review_fingerprint = fingerprint
     elif action == "remove":
         row.review_status = "refused"
         row.publication_status = "rejected"
         row.review_note = reason.strip()[:400] or "Removed by the portal operator."
+        row.review_fingerprint = fingerprint
     elif action == "restore":
         row.review_status = "allowed"
         row.publication_status = "approved"
         row.review_note = reason.strip()[:400]
+        row.review_fingerprint = fingerprint
         announce_listing(db, row)
     else:
         raise RuleError("invalid", "Allow, hold, remove, or restore this listing.")
