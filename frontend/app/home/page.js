@@ -115,8 +115,13 @@ export default function HomePage() {
         <div className="gate-kpis">
           <article><strong>{figures.institute.listed_instruments}</strong><span>Listed instruments</span></article>
           <article><strong>{figures.institute.open_spare_asks}</strong><span>Open spare asks</span></article>
-          <article><strong>{figures.institute.requests_sent.waiting}</strong><span>Requests waiting</span></article>
-          <article><strong>{figures.institute.requests_sent.accepted}</strong><span>Requests accepted</span></article>
+          <article><strong>{figures.institute.requests_sent.requested}</strong><span>Requested</span></article>
+          <article><strong>{figures.institute.requests_sent.waiting}</strong><span>Waiting</span></article>
+          <article><strong>{figures.institute.requests_sent.accepted}</strong><span>Accepted</span></article>
+          <article><strong>{figures.institute.requests_sent.chosen}</strong><span>Chosen</span></article>
+          <article><strong>{figures.institute.requests_sent.refused}</strong><span>Refused</span></article>
+          <article><strong>{figures.institute.requests_sent.expired}</strong><span>Expired</span></article>
+          <article><strong>{figures.institute.requests_sent.handed_over}</strong><span>Handed over</span></article>
         </div>
       )}
 

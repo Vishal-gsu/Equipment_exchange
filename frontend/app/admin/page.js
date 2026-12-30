@@ -40,8 +40,26 @@ export default function AdminPage() {
 
   const own = data.institute;
   const exchange = data.exchange;
-  const sentMax = Math.max(own.requests_sent.waiting, own.requests_sent.accepted, own.requests_sent.refused, 1);
-  const receivedMax = Math.max(own.requests_received.waiting, own.requests_received.accepted, own.requests_received.refused, 1);
+  const sentMax = Math.max(
+    own.requests_sent.requested,
+    own.requests_sent.waiting,
+    own.requests_sent.accepted,
+    own.requests_sent.chosen,
+    own.requests_sent.refused,
+    own.requests_sent.expired,
+    own.requests_sent.handed_over,
+    1,
+  );
+  const receivedMax = Math.max(
+    own.requests_received.requested,
+    own.requests_received.waiting,
+    own.requests_received.accepted,
+    own.requests_received.chosen,
+    own.requests_received.refused,
+    own.requests_received.expired,
+    own.requests_received.handed_over,
+    1,
+  );
   const categoryMax = Math.max(1, ...data.by_category.map((row) => row.listed));
 
   return (
@@ -66,17 +84,25 @@ export default function AdminPage() {
       <section className="gate-section">
         <h2>Requests you sent</h2>
         <p className="gate-quiet">{rate(own.requests_sent.acceptance_rate)}</p>
+        <Bar label="Requested" value={own.requests_sent.requested} max={sentMax} />
         <Bar label="Waiting" value={own.requests_sent.waiting} max={sentMax} />
         <Bar label="Accepted" value={own.requests_sent.accepted} max={sentMax} />
+        <Bar label="Chosen" value={own.requests_sent.chosen} max={sentMax} />
         <Bar label="Refused" value={own.requests_sent.refused} max={sentMax} />
+        <Bar label="Expired" value={own.requests_sent.expired} max={sentMax} />
+        <Bar label="Handed over" value={own.requests_sent.handed_over} max={sentMax} />
       </section>
 
       <section className="gate-section">
         <h2>Requests other institutes sent you</h2>
         <p className="gate-quiet">{rate(own.requests_received.acceptance_rate)}</p>
+        <Bar label="Requested" value={own.requests_received.requested} max={receivedMax} />
         <Bar label="Waiting" value={own.requests_received.waiting} max={receivedMax} />
         <Bar label="Accepted" value={own.requests_received.accepted} max={receivedMax} />
+        <Bar label="Chosen" value={own.requests_received.chosen} max={receivedMax} />
         <Bar label="Refused" value={own.requests_received.refused} max={receivedMax} />
+        <Bar label="Expired" value={own.requests_received.expired} max={receivedMax} />
+        <Bar label="Handed over" value={own.requests_received.handed_over} max={receivedMax} />
       </section>
 
       <section className="gate-section">
@@ -102,8 +128,13 @@ export default function AdminPage() {
           <article><strong>{exchange.institutes}</strong><span>Institutes</span></article>
           <article><strong>{exchange.listed_instruments}</strong><span>Listed instruments</span></article>
           <article><strong>{exchange.open_spare_asks}</strong><span>Open spare asks</span></article>
+          <article><strong>{exchange.requests_requested}</strong><span>Requests</span></article>
           <article><strong>{exchange.requests_waiting}</strong><span>Requests waiting</span></article>
           <article><strong>{exchange.requests_accepted}</strong><span>Requests accepted</span></article>
+          <article><strong>{exchange.requests_chosen}</strong><span>Requests chosen</span></article>
+          <article><strong>{exchange.requests_refused}</strong><span>Requests refused</span></article>
+          <article><strong>{exchange.requests_expired}</strong><span>Requests expired</span></article>
+          <article><strong>{exchange.requests_handed_over}</strong><span>Requests handed over</span></article>
         </div>
       </section>
     </>
