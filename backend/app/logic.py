@@ -495,6 +495,9 @@ def _serial_taken(db: Session, institution_id: int, serial: str, except_id: int 
 
 def create_equipment(db: Session, actor: dict, payload: dict) -> Equipment:
     require_role(actor)
+    from app.declarations import SELL_VERSION, record, require_sell
+
+    require_sell(bool(payload.get("declaration")))
     data = _validate_equipment(payload)
     if db.get(Category, data["category_id"]) is None:
         raise RuleError("invalid", "Choose a category.")
@@ -522,6 +525,7 @@ def create_equipment(db: Session, actor: dict, payload: dict) -> Equipment:
     _replace_parts(db, row, parts)
     if status == "approved":
         _admit_for_directory(db, actor, row, wanted)
+    record(db, actor["user_id"], "sell", SELL_VERSION, equipment_id=row.id)
     audit(db, actor, "equipment.create", "equipment", row.id, {"publication_status": row.publication_status})
     if row.publication_status == "draft":
         _notify(
@@ -1812,6 +1816,9 @@ def suggest_catalog(db: Session, category_id: int, name: str) -> dict:
 
 def create_need(db: Session, actor: dict, payload: dict) -> dict:
     require_role(actor)
+    from app.declarations import BUY_VERSION, record, require_buy
+
+    require_buy(bool(payload.get("declaration")))
     extra_parts = payload.get("parts") if isinstance(payload.get("parts"), list) else []
     part_name = (payload.get("part_name") or "").strip()
     note = (payload.get("note") or "").strip()
@@ -1864,6 +1871,7 @@ def create_need(db: Session, actor: dict, payload: dict) -> dict:
     )
     db.add(need)
     db.flush()
+    record(db, actor["user_id"], "buy", BUY_VERSION, equipment_id=row.id, need_id=need.id)
     audit(db, actor, "need.create", "part_need", need.id, {"equipment_id": row.id, "notify": need.notify})
     matches = exact_matches(
         db,

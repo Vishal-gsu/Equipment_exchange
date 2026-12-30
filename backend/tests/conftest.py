@@ -7,6 +7,7 @@ os.environ["BOOTSTRAP_TOKEN"] = "test-bootstrap-token"
 os.environ["SEED_DEMO"] = "true"
 os.environ["AUTO_MIGRATE"] = "false"
 os.environ["LOGIN_LIMIT"] = "100"
+os.environ["REGISTER_LIMIT"] = "100"
 os.environ["HIERARCHY"] = "true"
 os.environ["SMTP_HOST"] = ""
 os.environ["SMTP_FROM"] = ""
@@ -30,6 +31,30 @@ def _clear_session(client):
     client.cookies.clear()
     yield
     client.cookies.clear()
+
+
+@pytest.fixture(autouse=True)
+def _accept_required_declarations(client, request, monkeypatch):
+    if request.node.get_closest_marker("raw_declarations"):
+        return
+    original = client.post
+
+    def post(url, *args, **kwargs):
+        payload = kwargs.get("json")
+        if isinstance(payload, dict):
+            path = str(url)
+            if path.endswith("/api/auth/register"):
+                payload = {
+                    **payload,
+                    "authority_declaration": payload.get("authority_declaration", True),
+                    "terms_accepted": payload.get("terms_accepted", True),
+                }
+            elif path.endswith("/api/equipment") or path.endswith("/api/needs"):
+                payload = {**payload, "declaration": payload.get("declaration", True)}
+            kwargs["json"] = payload
+        return original(url, *args, **kwargs)
+
+    monkeypatch.setattr(client, "post", post)
 
 
 @pytest.fixture(autouse=True)

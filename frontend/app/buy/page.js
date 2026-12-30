@@ -2,8 +2,10 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import { DeclarationCheck } from "../../components/DeclarationFields";
 import FieldLabel from "../../components/FieldLabel";
 import { api } from "../../lib/api";
+import { BUY_DECLARATION } from "../../lib/legalCopy";
 
 const EMPTY = {
   category_id: "",
@@ -37,6 +39,7 @@ export default function BuyPage() {
   const [step, setStep] = useState(1);
   const [known, setKnown] = useState(false);
   const [looking, setLooking] = useState(false);
+  const [declaration, setDeclaration] = useState(false);
 
   useEffect(() => {
     api("/api/categories").then(setCategories).catch((reason) => setError(reason.message));
@@ -119,6 +122,10 @@ export default function BuyPage() {
       setError("Tick or name at least one part.");
       return;
     }
+    if (!declaration) {
+      setError("Confirm the demand listing declaration before saving.");
+      return;
+    }
     try {
       await api("/api/needs", {
         method: "POST",
@@ -132,6 +139,7 @@ export default function BuyPage() {
             part_name: part.part_name,
             catalog_part_id: part.catalog_part_id ? Number(part.catalog_part_id) : null,
           })),
+          declaration: true,
         },
       });
       router.push("/match");
@@ -275,6 +283,9 @@ export default function BuyPage() {
               <input type="checkbox" checked={form.notify} onChange={(event) => set("notify", event.target.checked)} />
               Email me when a matching part is listed
             </label>
+            <DeclarationCheck id="buy-declaration" checked={declaration} onChange={setDeclaration}>
+              {BUY_DECLARATION}
+            </DeclarationCheck>
             <div className="gate-row-actions">
               <button className="gate-line" type="button" onClick={() => setStep(1)}>Back</button>
               <button className="gate-solid" type="submit">Save</button>

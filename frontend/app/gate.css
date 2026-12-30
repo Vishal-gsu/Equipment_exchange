@@ -1888,6 +1888,81 @@
   cursor: pointer;
 }
 
+.gate-declare,
+.gate-form label.gate-declare {
+  align-items: flex-start;
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+.gate-declare input {
+  margin-top: 0.2rem;
+}
+
+.gate-legal {
+  width: min(860px, 100%);
+  margin: 0.6rem auto 0;
+  padding: 1.4rem 1.3rem 1.6rem;
+}
+
+.gate-legal-lead {
+  max-width: 46rem;
+}
+
+.gate-draft {
+  margin: 1rem 0 0;
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--amber);
+  border-radius: 14px;
+  background: var(--svg-amber-bg);
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.gate-legal-body {
+  margin-top: 1.2rem;
+  display: grid;
+  gap: 1rem;
+}
+
+.gate-legal-body h2 {
+  margin: 0.6rem 0 0.35rem;
+  font-size: 1.15rem;
+}
+
+.gate-legal-body p,
+.gate-faq p {
+  margin: 0;
+  color: var(--soft);
+  line-height: 1.55;
+}
+
+.gate-faq-group {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.gate-faq {
+  border: 1px solid var(--line-soft);
+  border-radius: 14px;
+  background: var(--card-bg);
+  padding: 0.7rem 0.9rem;
+}
+
+.gate-faq summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.gate-faq p {
+  margin-top: 0.55rem;
+}
+
+.gate-legal a {
+  color: var(--action);
+  font-weight: 700;
+}
+
 .gate-part .gate-check {
   margin-top: 0;
 }
