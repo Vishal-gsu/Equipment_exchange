@@ -8,6 +8,7 @@ from app.accounts import (
     bootstrap_institute,
     check_password_rules,
     normalize_email,
+    refuse_if_institute_open,
     register_institute,
     revoke_token,
     set_password,
@@ -138,6 +139,7 @@ def register(body: RegisterIn, request: Request, response: Response, db: Session
     if channels()["any"]:
         check_password_rules(body.password)
         email = normalize_email(body.email)
+        refuse_if_institute_open(db, body.institute_name)
         payload = {
             "institute_name": body.institute_name,
             "email": email,

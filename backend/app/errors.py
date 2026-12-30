@@ -53,7 +53,7 @@ def integrity_message(exc: IntegrityError) -> tuple[int, str]:
     if "email" in text:
         return 400, "That email already has an account."
     if "institute" in text and "name" in text:
-        return 400, "An institute with that name already exists."
+        return 400, "This institute is already open. The institute admin must invite you."
     return 400, "That change conflicts with a record already saved."
 
 

@@ -25,6 +25,7 @@ export default function RegisterPage() {
   const [pendingOtp, setPendingOtp] = useState(false);
   const [codes, setCodes] = useState({ email: "", phone: "" });
   const [error, setError] = useState("");
+  const [instituteOpen, setInstituteOpen] = useState(false);
   const [pending, setPending] = useState(false);
 
   useEffect(() => {
@@ -38,6 +39,7 @@ export default function RegisterPage() {
   async function submit(event) {
     event.preventDefault();
     setError("");
+    setInstituteOpen(false);
     if (form.password !== form.confirm) {
       setError("The two passwords do not match.");
       return;
@@ -68,6 +70,7 @@ export default function RegisterPage() {
       router.push("/home");
     } catch (reason) {
       setError(reason.message);
+      setInstituteOpen(/already open/i.test(reason.message));
       setPending(false);
     }
   }
@@ -75,6 +78,7 @@ export default function RegisterPage() {
   async function verify(event) {
     event.preventDefault();
     setError("");
+    setInstituteOpen(false);
     setPending(true);
     try {
       await api("/api/auth/register/verify", {
@@ -85,6 +89,7 @@ export default function RegisterPage() {
       router.push("/home");
     } catch (reason) {
       setError(reason.message);
+      setInstituteOpen(/already open/i.test(reason.message));
       setPending(false);
     }
   }
@@ -99,13 +104,21 @@ export default function RegisterPage() {
               <h1 className="gate-title">Register</h1>
               <p className="gate-lead">
                 {channels.email || channels.phone
-                  ? "Name the institute and your place there. The account is created only after the code matches."
-                  : "Name the institute and your place there, then choose an email and a password."}
+                  ? "Register opens a new institute. You become its institute admin. The account is created only after the code matches."
+                  : "Register opens a new institute. You become its institute admin. Name the institute and your place there, then choose an email and a password."}
+              </p>
+              <p className="gate-quiet">
+                If this institute is already on RePair, the institute admin must invite you. They create the invite on People. You set a password on the join link they send.
               </p>
             </div>
             {!pendingOtp ? (
               <form className="gate-form" onSubmit={submit}>
                 {error && <p className="gate-error" role="alert">{error}</p>}
+                {instituteOpen && (
+                  <p className="gate-notice">
+                    Ask the institute admin to open People and invite you. Then use the join link they send. Register cannot add you to an institute that is already open.
+                  </p>
+                )}
                 <FieldLabel htmlFor="institute" required>Institute name</FieldLabel>
                 <input id="institute" value={form.institute_name} onChange={(event) => set("institute_name", event.target.value)} required autoComplete="organization" />
                 <FieldLabel htmlFor="address" required>Institute address</FieldLabel>
@@ -139,10 +152,16 @@ export default function RegisterPage() {
                 <input id="confirm" type="password" value={form.confirm} onChange={(event) => set("confirm", event.target.value)} required autoComplete="new-password" />
                 <button className="gate-solid" type="submit" disabled={pending}>{pending ? "Creating…" : "Register"}</button>
                 <p className="gate-quiet">Already registered? <Link href="/login">Sign in</Link></p>
+                <p className="gate-quiet">Joining an institute that is already open? Ask the institute admin for an invite. Use the join link they send.</p>
               </form>
             ) : (
               <form className="gate-form" onSubmit={verify}>
                 {error && <p className="gate-error" role="alert">{error}</p>}
+                {instituteOpen && (
+                  <p className="gate-notice">
+                    Ask the institute admin to open People and invite you. Then use the join link they send. Register cannot add you to an institute that is already open.
+                  </p>
+                )}
                 {channels.email && (
                   <>
                     <FieldLabel htmlFor="email-code" required>Email code</FieldLabel>

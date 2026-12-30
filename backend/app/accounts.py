@@ -21,6 +21,8 @@ from app.security import hash_password, hash_token, new_token, verify_password
 
 logger = logging.getLogger("equip")
 
+INSTITUTE_OPEN = "This institute is already open. The institute admin must invite you."
+
 _DUMMY_HASH: str | None = None
 
 
@@ -136,6 +138,15 @@ def actor_from_token(db: Session, raw: str) -> dict | None:
     return actor
 
 
+def refuse_if_institute_open(db: Session, institute_name: str) -> str:
+    name = (institute_name or "").strip()
+    if len(name) < 2 or len(name) > 160:
+        raise RuleError("invalid", "Enter the institute name.")
+    if db.scalar(select(Institute.id).where(func.lower(Institute.name) == name.lower())):
+        raise RuleError("institute_open", INSTITUTE_OPEN)
+    return name
+
+
 def name_from_email(email: str) -> str:
     local = email.split("@", 1)[0]
     bits = [bit for bit in re.split(r"[^A-Za-z0-9]+", local) if bit]
@@ -227,14 +238,10 @@ def bootstrap_institute(
 ) -> User:
     check_password_rules(password)
     email_address = normalize_email(email)
-    name = (institute_name or "").strip()
+    name = refuse_if_institute_open(db, institute_name)
     person_name = (display_name or "").strip()
-    if len(name) < 2 or len(name) > 160:
-        raise RuleError("invalid", "Enter the institute name.")
     if len(person_name) < 2 or len(person_name) > 160:
         raise RuleError("invalid", "Enter the admin's name.")
-    if db.scalar(select(Institute.id).where(func.lower(Institute.name) == name.lower())):
-        raise RuleError("already", "An institute with that name already exists.")
     if db.scalar(select(User.id).where(func.lower(User.email) == email_address)):
         raise RuleError("already", "That email already has an account.")
     institute = Institute(

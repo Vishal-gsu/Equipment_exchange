@@ -70,12 +70,15 @@ export default function PeoplePage() {
           ? "An institute admin names the nodal officer and custodians. A nodal officer can name and remove custodians only."
           : "You can name and remove custodians. Only the institute admin can name a nodal officer."}
       </p>
+      <p className="gate-quiet">
+        Colleagues join this institute only by invite. Registering the same institute name is refused. The invite link opens the join page once, for seven days.
+      </p>
       {notice && <p className="gate-notice">{notice}</p>}
       {error && <p className="gate-error">{error}</p>}
-      {data.can_name_nodal && (
+      {data.can_name_nodal ? (
         <section className="gate-section">
-          <h2>Invite someone</h2>
-          <p className="gate-quiet">They set a password from the link. It works once, for seven days. You name their duty after they join.</p>
+          <h2>Invite a colleague</h2>
+          <p className="gate-quiet">This is how a second person joins an institute that is already open. Create the invite, copy the join link, and send it to them. They set a password on that link. You name their duty after they join.</p>
           <form className="gate-form" style={{ marginTop: "0.9rem" }} onSubmit={sendInvite}>
             <div className="gate-fields">
               <div>
@@ -98,6 +101,8 @@ export default function PeoplePage() {
             )}
           </form>
         </section>
+      ) : (
+        <p className="gate-quiet">Only the institute admin can invite someone. Ask them to open People and send a join link.</p>
       )}
       <div className="gate-directory-grid">
         {data.people.map((person) => {
