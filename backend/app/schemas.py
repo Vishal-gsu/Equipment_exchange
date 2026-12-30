@@ -100,6 +100,7 @@ class RegisterIn(BaseModel):
     display_name: str = Field(default="", max_length=160)
     position: str = Field(default="", max_length=120)
     phone: str = Field(default="", max_length=40)
+    invite_token: str = Field(default="", max_length=200)
 
 
 class OtpStartIn(BaseModel):

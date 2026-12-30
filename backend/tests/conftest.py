@@ -16,6 +16,7 @@ os.environ["OTP_PHONE"] = "false"
 import pytest
 from fastapi.testclient import TestClient
 
+from app.limiter import limiter
 from app.main import app
 
 
@@ -27,8 +28,10 @@ def client():
 
 @pytest.fixture(autouse=True)
 def _clear_session(client):
+    limiter._events.clear()
     client.cookies.clear()
     yield
+    limiter._events.clear()
     client.cookies.clear()
 
 
