@@ -156,7 +156,7 @@ export function GateHeader({ actionHref, actionLabel }) {
   const [menuOpen, setMenuOpen] = useState(false);
 
   useEffect(() => {
-    const mq = window.matchMedia("(min-width: 721px)");
+    const mq = window.matchMedia("(min-width: 901px)");
     const close = () => {
       if (mq.matches) setMenuOpen(false);
     };

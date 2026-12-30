@@ -991,6 +991,12 @@
   }
 }
 
+@media (max-width: 480px) {
+  .lp-footer {
+    padding-bottom: 5rem;
+  }
+}
+
 @media (max-width: 680px) {
   .lp {
     --lp-gutter: 8px;

@@ -20,7 +20,7 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [phone, setPhone] = useState("");
   const [remember, setRemember] = useState(false);
-  const [channels, setChannels] = useState({ email: false, phone: false, forgot: false });
+  const [channels, setChannels] = useState({ email: false, phone: false, forgot: true });
   const [pendingOtp, setPendingOtp] = useState(false);
   const [codes, setCodes] = useState({ email: "", phone: "" });
   const [error, setError] = useState("");

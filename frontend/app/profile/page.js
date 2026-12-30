@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { CategoryArtwork, IconEmpty, IconHub } from "../../components/BrandSvg";
 import { requestCountLine } from "../../components/DirectoryCards";
@@ -33,6 +34,7 @@ function groupRequests(rows, key) {
 }
 
 export default function ProfilePage() {
+  const router = useRouter();
   const [actor, setActor] = useState(undefined);
   const [bands, setBands] = useState(null);
   const [orders, setOrders] = useState([]);
@@ -54,6 +56,10 @@ export default function ProfilePage() {
     }).catch(() => setActor(null));
   }, []);
 
+  useEffect(() => {
+    if (actor === null) router.replace("/login");
+  }, [actor, router]);
+
   async function act(id, action) {
     setError("");
     setNotice("");
@@ -72,8 +78,7 @@ export default function ProfilePage() {
     setOpen((current) => (current === key ? "" : key));
   }
 
-  if (actor === undefined || (actor?.roles?.length && !bands && !error)) return <p className="gate-quiet">Loading…</p>;
-  if (!actor) return <p className="gate-quiet">Sign in to open your profile.</p>;
+  if (actor === undefined || actor === null || (actor?.roles?.length && !bands && !error)) return <p className="gate-quiet">Loading…</p>;
   if (!actor.roles.length) {
     return (
       <>

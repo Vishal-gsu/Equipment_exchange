@@ -208,6 +208,20 @@ def test_handover_removes_the_spare_from_directory_matching(client):
     assert view["handover"] == "handed_over"
     after = client.get(f"/api/matches/{need['id']}", headers=as_user(client, "meera@northshore.example")).json()
     assert all(item["equipment_id"] != listed["id"] for item in after["matches"])
+    directory = client.get("/api/directory", headers=as_user(client, "meera@northshore.example")).json()
+    assert all(item["id"] != listed["id"] for item in directory)
+    detail = client.get(f"/api/directory/{listed['id']}", headers=as_user(client, "meera@northshore.example"))
+    assert detail.status_code == 404
+    again = client.post(
+        f"/api/directory/{listed['id']}/requests",
+        headers=as_user(client, "meera@northshore.example"),
+        json={
+            "own_equipment_id": need["equipment_id"],
+            "spare_part_name": "Gone seal",
+            "note": "Asking after handover.",
+        },
+    )
+    assert again.status_code in (400, 404)
     db = SessionLocal()
     try:
         row = db.get(Inquiry, asked["id"])

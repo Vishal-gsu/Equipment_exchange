@@ -40,6 +40,7 @@ export default function Shell({ children }) {
   const path = usePathname();
   const router = useRouter();
   const [auth, setAuth] = useState(null);
+  const [actor, setActor] = useState(null);
   const [notices, setNotices] = useState(0);
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -47,6 +48,7 @@ export default function Shell({ children }) {
     try {
       const me = await api("/api/me");
       setAuth(me.auth);
+      setActor(me.actor || null);
       if (me.auth === "session" && me.actor?.roles?.length) {
         const data = await api("/api/notifications").catch(() => null);
         setNotices(data && data.unread ? data.unread : 0);
@@ -55,6 +57,7 @@ export default function Shell({ children }) {
       }
     } catch {
       setAuth(null);
+      setActor(null);
       setNotices(0);
     }
   }
@@ -106,6 +109,7 @@ export default function Shell({ children }) {
   ) return children;
 
   const signedIn = auth === "session";
+  const canSell = Boolean(actor?.roles?.length);
   const isActive = (prefix) => (path === prefix || path.startsWith(`${prefix}/`) ? " is-active" : "");
 
   const headerBar = (
@@ -132,10 +136,12 @@ export default function Shell({ children }) {
                 <IconBuy size={15} />
                 <span>Buy a spare</span>
               </Link>
+              {canSell && (
               <Link className={`gate-solid${isActive("/sell")}`} href="/sell">
                 <IconSell size={15} />
                 <span>Sell a spare</span>
               </Link>
+              )}
               <Link className={`gate-line${isActive("/match")}`} href="/match">
                 <span>Match</span>
               </Link>
@@ -188,10 +194,12 @@ export default function Shell({ children }) {
             <IconBuy size={15} />
             <span>Buy a spare</span>
           </Link>
+          {canSell && (
           <Link href="/sell" onClick={() => setMenuOpen(false)}>
             <IconSell size={15} />
             <span>Sell a spare</span>
           </Link>
+          )}
           <Link href="/match" onClick={() => setMenuOpen(false)}>
             <IconDirectory size={15} />
             <span>Match a spare</span>

@@ -603,6 +603,30 @@ def _listed(row: Equipment) -> bool:
     return row.publication_status == "approved" and row.offered and row.review_status == "allowed"
 
 
+def _has_offered_part(db: Session, equipment_id: int) -> bool:
+    return db.scalar(
+        select(EquipmentPart.id).where(
+            EquipmentPart.equipment_id == equipment_id,
+            EquipmentPart.offered.is_(True),
+        ).limit(1)
+    ) is not None
+
+
+def _directory_open(db: Session, row: Equipment | None) -> bool:
+    return row is not None and _listed(row) and _has_offered_part(db, row.id)
+
+
+def _close_listing_if_empty(db: Session, row: Equipment | None) -> None:
+    if row is None or not row.offered:
+        return
+    if not _has_offered_part(db, row.id):
+        row.offered = False
+
+
+def _offered_parts(db: Session, equipment_id: int) -> list[dict]:
+    return [part for part in _parts(db, equipment_id) if part["offered"]]
+
+
 def _admit_for_directory(db: Session, actor: dict | None, row: Equipment, wanted: bool) -> None:
     _require_wanted(db, row.category_id, row.equipment_name)
     if wanted:
@@ -829,16 +853,21 @@ def directory(db: Session, actor: dict, query: str = "", category_id: int = 0) -
             [row.equipment_name, row.original_brand, row.original_model, row.instrument_revision]
         ).lower():
             continue
-        cards.append(equipment_card(db, row, include_serial=False))
+        if not _has_offered_part(db, row.id):
+            continue
+        card = equipment_card(db, row, include_serial=False)
+        card["parts"] = _offered_parts(db, row.id)
+        cards.append(card)
     return cards
 
 
 def directory_one(db: Session, actor: dict, equipment_id: int) -> dict:
     require_role(actor)
     row = db.get(Equipment, equipment_id)
-    if row is None or not _listed(row) or row.institution_id == actor["institution_id"]:
+    if row is None or not _directory_open(db, row) or row.institution_id == actor["institution_id"]:
         raise RuleError("missing", "That listing is not in the directory.")
     card = equipment_card(db, row, include_serial=False)
+    card["parts"] = _offered_parts(db, row.id)
     card["my_equipment"] = [
         {
             "id": item.id,
@@ -896,6 +925,7 @@ def retire_handed_over_parts(db: Session) -> int:
             part.offered = False
             part.offer_kind = ""
             retired += 1
+        _close_listing_if_empty(db, target)
     if retired:
         db.flush()
     return retired
@@ -986,7 +1016,7 @@ def create_inquiry(db: Session, actor: dict, equipment_id: int, own_equipment_id
     if not spare or not note:
         raise RuleError("invalid", "Name the spare and say which instrument of yours needs it.")
     target = db.get(Equipment, equipment_id)
-    if target is None or not _listed(target) or target.institution_id == actor["institution_id"]:
+    if target is None or not _directory_open(db, target) or target.institution_id == actor["institution_id"]:
         raise RuleError("missing", "That listing is not open for a request.")
     own = db.get(Equipment, own_equipment_id)
     held_here = own is not None and own.institution_id == actor["institution_id"] and (own.publication_status == "approved" or not own.offered)
@@ -1010,6 +1040,15 @@ def create_inquiry(db: Session, actor: dict, equipment_id: int, own_equipment_id
                 EquipmentPart.catalog_part_id == need.catalog_part_id,
             )
         )
+    if part is None:
+        named = db.scalar(
+            select(EquipmentPart).where(
+                EquipmentPart.equipment_id == equipment_id,
+                func.lower(EquipmentPart.part_name) == spare.lower(),
+            )
+        )
+        if named is not None and not named.offered:
+            raise RuleError("missing", "That spare is not offered.")
     waiting = db.scalar(
         select(Inquiry.id).where(
             Inquiry.requesting_institution_id == actor["institution_id"],
@@ -1387,6 +1426,8 @@ def hand_over_inquiry(db: Session, actor: dict, inquiry_id: int) -> Inquiry:
             raise RuleError("denied", "That part has already been handed over.")
         part.offered = False
         part.offer_kind = ""
+        db.flush()
+        _close_listing_if_empty(db, target)
     row.status = "handed_over"
     if row.need_id:
         need = db.get(PartNeed, row.need_id)

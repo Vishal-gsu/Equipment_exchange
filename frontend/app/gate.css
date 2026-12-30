@@ -425,6 +425,7 @@
   text-decoration: none;
   padding: 0.35rem 0.65rem;
   border-radius: 999px;
+  white-space: nowrap;
   transition: background 150ms ease, color 150ms ease;
 }
 
@@ -2013,10 +2014,16 @@
   .gate-cards-four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 
-/* Collapse public secondary nav cleanly on narrow screens */
-@media (max-width: 720px) {
+/* Collapse public secondary nav on tablet and narrow screens */
+@media (max-width: 900px) {
   .gate-header:not(.gate-header-app) .gate-nav-desktop { display: none; }
   .gate-header:not(.gate-header-app) .gate-menu-btn { display: inline-flex !important; }
+}
+
+@media (max-width: 480px) {
+  .gate-footer {
+    margin-bottom: 3.5rem;
+  }
 }
 
 /* Collapse signed-in nav bar cleanly below 900px */
