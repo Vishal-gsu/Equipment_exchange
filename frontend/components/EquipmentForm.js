@@ -3,8 +3,10 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import ChoicePills from "./ChoicePills";
+import { DeclarationCheck } from "./DeclarationFields";
 import FieldLabel from "./FieldLabel";
 import { api } from "../lib/api";
+import { SELL_DECLARATION } from "../lib/legalCopy";
 
 const PHOTO_MAX = 4_000_000;
 const PDF_MAX = 5_000_000;
@@ -59,6 +61,7 @@ export default function EquipmentForm({ initial, equipmentId }) {
   const [step, setStep] = useState(1);
   const [known, setKnown] = useState(false);
   const [looking, setLooking] = useState(false);
+  const [declaration, setDeclaration] = useState(false);
 
   useEffect(() => {
     api("/api/categories").then(setCategories).catch((reason) => setError(reason.message));
@@ -182,6 +185,10 @@ export default function EquipmentForm({ initial, equipmentId }) {
       setError("Tick or name at least one part.");
       return;
     }
+    if (!equipmentId && !declaration) {
+      setError("Confirm the supply listing declaration before saving.");
+      return;
+    }
     const body = {
       ...form,
       category_id: Number(form.category_id),
@@ -194,6 +201,7 @@ export default function EquipmentForm({ initial, equipmentId }) {
         offer_kind: part.offer_kind || "",
         price_inr: part.offer_kind === "sell" ? part.price_inr : null,
       })),
+      declaration: equipmentId ? undefined : declaration,
     };
     try {
       const saved = equipmentId
@@ -404,6 +412,11 @@ export default function EquipmentForm({ initial, equipmentId }) {
           <FieldLabel htmlFor="pdf">Bill, invoice, or asset record</FieldLabel>
           <input id="pdf" type="file" accept="application/pdf,.pdf" onChange={(event) => takePdf(event.target.files?.[0] || null)} />
           <p className="gate-quiet">This PDF identifies the instrument, including the serial number and other identifying details. It stays at your institute. Up to 5 MB.</p>
+          {!equipmentId && (
+            <DeclarationCheck id="sell-declaration" checked={declaration} onChange={setDeclaration}>
+              {SELL_DECLARATION}
+            </DeclarationCheck>
+          )}
           <div className="gate-row-actions">
             <button className="gate-line" type="button" onClick={() => setStep(1)}>Back</button>
             <button className="gate-solid" type="submit">Save</button>

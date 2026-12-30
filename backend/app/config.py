@@ -66,6 +66,7 @@ class Settings:
     storage_dir: Path
     login_limit: int
     login_window_seconds: int
+    register_limit: int
     smtp_host: str
     smtp_port: int
     smtp_user: str
@@ -108,6 +109,7 @@ def get_settings() -> Settings:
         storage_dir=BACKEND_ROOT / "storage",
         login_limit=int(os.environ.get("LOGIN_LIMIT", "10") or "10"),
         login_window_seconds=int(os.environ.get("LOGIN_WINDOW_SECONDS", "300") or "300"),
+        register_limit=int(os.environ.get("REGISTER_LIMIT", "8") or "8"),
         smtp_host=os.environ.get("SMTP_HOST", "").strip(),
         smtp_port=int(os.environ.get("SMTP_PORT", "587") or "587"),
         smtp_user=os.environ.get("SMTP_USER", "").strip(),

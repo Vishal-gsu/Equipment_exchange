@@ -392,6 +392,28 @@ class MailJob(Base):
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class Declaration(Base):
+    """A required unchecked declaration accepted by a signed-in or registering user."""
+
+    __tablename__ = "declarations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    action: Mapped[str] = mapped_column(String(32), nullable=False)
+    version: Mapped[str] = mapped_column(String(40), nullable=False)
+    equipment_id: Mapped[int | None] = mapped_column(ForeignKey("equipment.id"), nullable=True)
+    need_id: Mapped[int | None] = mapped_column(ForeignKey("part_needs.id"), nullable=True)
+    accepted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            "action IN ('register_authority', 'register_terms', 'sell', 'buy')",
+            name="declarations_action_chk",
+        ),
+        Index("declarations_user_action", "user_id", "action", "accepted_at"),
+    )
+
+
 class AuditLog(Base):
     __tablename__ = "audit_log"
 
