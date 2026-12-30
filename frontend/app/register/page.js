@@ -131,7 +131,9 @@ export default function RegisterPage() {
               <h1 className="gate-title">Register</h1>
               <p className="gate-lead">
                 {invited
-                  ? "This invite filled the institute, your name, and your ID. Finish the remaining fields to create the account."
+                  ? channels.email || channels.phone
+                    ? "This invite filled the institute, your name, and your ID. Finish the remaining fields. The account is created only after the code matches."
+                    : "This invite filled the institute, your name, and your ID. Finish the remaining fields to create the account."
                   : channels.email || channels.phone
                     ? "Name the institute and your place there. The account is created only after the code matches."
                     : "Name the institute and your place there, then choose an email and a password."}
