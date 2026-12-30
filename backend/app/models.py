@@ -341,11 +341,12 @@ class Inquiry(Base):
     decided_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    waiting_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     __table_args__ = (
         CheckConstraint(
-            "status IN ('institute', 'requested', 'approved', 'refused', 'home_refused', 'chosen', 'closed', 'handed_over')",
+            "status IN ('institute', 'requested', 'approved', 'refused', 'home_refused', 'chosen', 'closed', 'handed_over', 'expired')",
             name="inquiries_status_chk",
         ),
         Index("inquiries_owner_queue", "equipment_id", "status"),
