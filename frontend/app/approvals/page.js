@@ -35,7 +35,7 @@ export default function ApprovalsPage() {
     <>
       <p className="gate-kicker">Incoming spares</p>
       <h1>Approvals</h1>
-      <p className="gate-lead">Spares other institutes have asked from you. Accepting shares the contact. It does not certify that the part fits.</p>
+      <p className="gate-lead">Spares other institutes have asked from you. Accepting is permission to share contact. It is not a completed transfer. Handover confirms the transfer. Accepting does not certify that the part fits.</p>
       {error && <p className="gate-error">{error}</p>}
       {rows.length === 0 ? (
         <div className="gate-empty">
@@ -56,9 +56,13 @@ export default function ApprovalsPage() {
               {row.decision_note && <p>Reply: {row.decision_note}</p>}
               {row.contact.length > 0 && (
                 <p className="gate-notice">
-                  Their contact: {row.contact.map((person) => `${person.display_name} · ${person.email} · ${person.phone}`).join("; ")}
+                  {row.handover === "handed_over" ? "Contact shared. Handover confirmed" : "Contact permission, not a completed transfer"}
+                  : {row.contact.map((person) => `${person.display_name} · ${person.email} · ${person.phone}`).join("; ")}
                 </p>
               )}
+              {row.handover === "unconfirmed" && <p className="gate-quiet">Handover is not confirmed. Confirm handover when the part is given.</p>}
+              {row.handover === "handed_over" && <p className="gate-quiet">Handover confirmed. This spare is no longer offered.</p>}
+              {row.status === "expired" && <p className="gate-quiet">This request expired after 14 days with no reply.</p>}
               {row.can_hand_over && (
                 <div className="gate-row-actions">
                   <button className="gate-solid" type="button" onClick={async () => {

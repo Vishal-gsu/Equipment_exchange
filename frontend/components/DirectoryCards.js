@@ -103,13 +103,17 @@ export function MatchOffer({ item, rail = false, busy = false, onRequest, onChoo
           {item.city ? `${item.city}. ` : ""}
           {item.request_code}
           {(item.contact || []).map((person) => ` · ${person.display_name} · ${person.email}${person.phone ? ` · ${person.phone}` : ""}`).join("")}
+          {item.request_status === "handed_over" ? " · Handover confirmed" : " · Contact permission, not a completed transfer"}
         </p>
+      ) : null}
+      {item.request_status === "expired" ? (
+        <p className="gate-quiet">This request expired after 14 days with no reply.</p>
       ) : null}
       {item.decision_note && (item.request_status === "refused" || item.request_status === "home_refused") ? (
         <p className="gate-quiet">{item.decision_note}</p>
       ) : null}
       <div className="gate-row-actions">
-        {(!item.request_status || item.request_status === "refused" || item.request_status === "home_refused" || item.request_status === "closed") && onRequest ? (
+        {(!item.request_status || item.request_status === "refused" || item.request_status === "home_refused" || item.request_status === "closed" || item.request_status === "expired") && onRequest ? (
           <button className="gate-solid" type="button" disabled={busy} onClick={() => onRequest(item)}>
             Request this spare
           </button>

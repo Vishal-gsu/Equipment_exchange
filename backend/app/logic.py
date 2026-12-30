@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from sqlalchemy import func, or_, select
@@ -41,6 +41,9 @@ logger = logging.getLogger("equip")
 OPERATIONAL = {"down", "condemned", "operational"}
 WORKING = {"fully_working", "partially_working", "not_working"}
 PART_CONDITIONS = {"working", "faulty", "missing"}
+UNREPLIED = ("institute", "requested")
+EXPIRY_DAYS = 14
+HANDOVER_REMINDER_DAYS = 3
 
 
 class RuleError(Exception):
@@ -822,8 +825,131 @@ def directory_one(db: Session, actor: dict, equipment_id: int) -> dict:
     return card
 
 
+def _as_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value
+
+
+def _waiting_since(row: Inquiry) -> datetime:
+    return _as_utc(row.waiting_since) or _as_utc(row.created_at) or utcnow()
+
+
+def sweep_request_clocks(db: Session) -> None:
+    """Expire unreplied requests after 14 days, then send the 3-day handover reminder."""
+    expire_unreplied(db)
+    retire_handed_over_parts(db)
+    remind_unconfirmed(db)
+
+
+def retire_handed_over_parts(db: Session) -> int:
+    """A confirmed handover takes that spare out of matching, including older rows."""
+    rows = db.scalars(
+        select(Inquiry).where(
+            Inquiry.status == "handed_over",
+            Inquiry.removed_at.is_(None),
+        )
+    ).all()
+    retired = 0
+    for row in rows:
+        target = db.get(Equipment, row.equipment_id)
+        if target is None:
+            continue
+        part = _named_part(db, target.id, row.spare_part_name, row.equipment_part_id)
+        if part is None:
+            continue
+        row.equipment_part_id = part.id
+        if part.offered:
+            part.offered = False
+            part.offer_kind = ""
+            retired += 1
+    if retired:
+        db.flush()
+    return retired
+
+
+def expire_unreplied(db: Session) -> int:
+    cutoff = utcnow() - timedelta(days=EXPIRY_DAYS)
+    rows = db.scalars(
+        select(Inquiry).where(
+            Inquiry.status.in_(UNREPLIED),
+            Inquiry.removed_at.is_(None),
+        )
+    ).all()
+    expired = 0
+    for row in rows:
+        if _waiting_since(row) > cutoff:
+            continue
+        previous = row.status
+        row.status = "expired"
+        row.close_reason = "unreplied_home" if previous == "institute" else "unreplied"
+        row.decision_note = "Expired: no reply in 14 days."
+        row.decided_at = utcnow()
+        audit(db, None, "inquiry.expired", "inquiry", row.id, {"previous": previous})
+        _notify_expiry(db, row, previous)
+        expired += 1
+    if expired:
+        db.flush()
+    return expired
+
+
+def _notify_expiry(db: Session, row: Inquiry, previous: str) -> None:
+    from app.mail import notice_copy, public_link, queue_mail
+
+    target = db.get(Equipment, row.equipment_id)
+    asking_ids = [row.requested_by, *_manager_ids(db, row.requesting_institution_id)]
+    _notify(
+        db,
+        asking_ids,
+        kind="request_expired",
+        title="A spare request expired",
+        body=f"{row.spare_part_name} had no reply in 14 days.",
+        href=f"/requests/{row.id}",
+    )
+    requester = db.get(User, row.requested_by)
+    if requester and requester.email and target is not None:
+        subject, text, html = notice_copy(
+            title="A spare request expired",
+            instrument=target.equipment_name,
+            part=row.spare_part_name,
+            code=request_code(row.id),
+            link=public_link(f"/requests/{row.id}"),
+            extra="There was no reply in 14 days.",
+        )
+        queue_mail(db, user_id=requester.id, to_address=requester.email, subject=subject, text=text, html=html)
+    if previous != "requested" or target is None:
+        return
+    supply_ids = [target.custodian_user_id, *_manager_ids(db, target.institution_id)]
+    _notify(
+        db,
+        supply_ids,
+        kind="request_expired",
+        title="A spare request expired",
+        body=f"{row.spare_part_name} had no reply in 14 days.",
+        href=f"/approvals?request={row.id}",
+    )
+    seen = set()
+    for user_id in supply_ids:
+        user = db.get(User, user_id)
+        if user is None or not user.email or user.id in seen:
+            continue
+        seen.add(user.id)
+        subject, text, html = notice_copy(
+            title="A spare request expired",
+            instrument=target.equipment_name,
+            part=row.spare_part_name,
+            code=request_code(row.id),
+            link=public_link("/approvals"),
+            extra="There was no reply in 14 days.",
+        )
+        queue_mail(db, user_id=user.id, to_address=user.email, subject=subject, text=text, html=html)
+
+
 def create_inquiry(db: Session, actor: dict, equipment_id: int, own_equipment_id: int, spare: str, note: str, need_id: int | None = None) -> Inquiry:
     require_role(actor)
+    sweep_request_clocks(db)
     spare = spare.strip()
     note = note.strip()
     if not spare or not note:
@@ -874,6 +1000,7 @@ def create_inquiry(db: Session, actor: dict, equipment_id: int, own_equipment_id
         status=status,
         request_note=note[:1000],
         spare_part_name=spare[:120],
+        waiting_since=utcnow(),
     )
     db.add(row)
     db.flush()
@@ -915,7 +1042,10 @@ def _visible_inquiries(db: Session, actor: dict) -> list[Inquiry]:
         outgoing = row.requesting_institution_id == actor["institution_id"] and (
             manager or row.requested_by == actor["user_id"]
         )
-        incoming = manager and target.institution_id == actor["institution_id"] and row.status not in ("institute", "home_refused")
+        hidden_from_holder = row.status in ("institute", "home_refused") or (
+            row.status == "expired" and row.close_reason == "unreplied_home"
+        )
+        incoming = manager and target.institution_id == actor["institution_id"] and not hidden_from_holder
         if outgoing or incoming:
             visible.append(row)
     return visible
@@ -935,18 +1065,20 @@ def _inquiry_view(db: Session, actor: dict, row: Inquiry) -> dict:
     labels = {
         ("outgoing", "institute"): "Waiting for your institute approval",
         ("outgoing", "requested"): "Waiting from other institute",
-        ("outgoing", "approved"): "Accepted",
+        ("outgoing", "approved"): "Contact shared",
         ("outgoing", "chosen"): "We will take this part",
         ("outgoing", "handed_over"): "Part handed over",
         ("outgoing", "closed"): "Closed: another institute was chosen",
         ("outgoing", "refused"): "Refused",
         ("outgoing", "home_refused"): "Refused by your institute",
+        ("outgoing", "expired"): "Expired: no reply in 14 days",
         ("incoming", "requested"): "Waiting for your approval",
-        ("incoming", "approved"): "Accepted",
+        ("incoming", "approved"): "Contact shared",
         ("incoming", "chosen"): "The other institute will take this part",
         ("incoming", "handed_over"): "Part handed over",
         ("incoming", "closed"): "Closed: another institute was chosen",
         ("incoming", "refused"): "Refused",
+        ("incoming", "expired"): "Expired: no reply in 14 days",
     }
     side = "incoming" if incoming else "outgoing"
     contact = []
@@ -992,7 +1124,7 @@ def _inquiry_view(db: Session, actor: dict, row: Inquiry) -> dict:
         "can_decide": incoming and row.status == "requested" and is_manager(actor["roles"]),
         "can_choose": (not incoming) and row.status == "approved",
         "can_hand_over": incoming and row.status in ("approved", "chosen") and is_manager(actor["roles"]),
-        "can_ask_again": row.status in ("approved", "refused", "home_refused", "closed"),
+        "can_ask_again": row.status in ("approved", "refused", "home_refused", "closed", "expired"),
     }
 
 
@@ -1017,6 +1149,7 @@ def _nodal_contacts(db: Session, institution_id: int) -> list[dict]:
 
 def list_inquiries(db: Session, actor: dict, side: str) -> list[dict]:
     require_role(actor)
+    sweep_request_clocks(db)
     if side == "approvals" and not is_manager(actor["roles"]):
         raise RuleError("denied", "Approvals are for the institute admin and the nodal officer.")
     views = []
@@ -1033,11 +1166,13 @@ def list_inquiries(db: Session, actor: dict, side: str) -> list[dict]:
 def release_inquiry(db: Session, actor: dict, inquiry_id: int, send: bool, note: str) -> Inquiry:
     require_role(actor)
     _require_manager(actor)
+    sweep_request_clocks(db)
     row = db.get(Inquiry, inquiry_id)
     if row is None or row.requesting_institution_id != actor["institution_id"] or row.status != "institute":
         raise RuleError("denied", "This request is not waiting for your institute.")
     if send:
         row.status = "requested"
+        row.waiting_since = utcnow()
         audit(db, actor, "inquiry.release", "inquiry", row.id, {})
         target = db.get(Equipment, row.equipment_id)
         if target is not None:
@@ -1076,6 +1211,7 @@ def decide_inquiry(db: Session, actor: dict, inquiry_id: int, decision: str, not
         raise RuleError("denied", "Accept or refuse this request.")
     if decision == "refused" and not note.strip():
         raise RuleError("invalid", "A refusal needs a note.")
+    sweep_request_clocks(db)
     row = db.get(Inquiry, inquiry_id)
     target = db.get(Equipment, row.equipment_id) if row else None
     if row is None or target is None or target.institution_id != actor["institution_id"] or row.status != "requested":
@@ -1089,13 +1225,16 @@ def decide_inquiry(db: Session, actor: dict, inquiry_id: int, decision: str, not
         db,
         [row.requested_by],
         kind="request_decided",
-        title="The request was accepted" if decision == "approved" else "The request was refused",
-        body=row.spare_part_name,
+        title="Contact was shared" if decision == "approved" else "The request was refused",
+        body=row.spare_part_name if decision != "approved" else f"{row.spare_part_name}. This is contact permission, not a completed transfer.",
         href=f"/requests/{row.id}",
     )
     if decision == "approved":
         contact = _contact_line(db, target.institution_id, row.decided_by)
-        _queue_request_mail(db, row, "A request was accepted", extra=contact, to_requester=True)
+        extra = "This is permission to share contact. It is not a completed transfer."
+        if contact:
+            extra = f"{extra} {contact}"
+        _queue_request_mail(db, row, "Contact was shared", extra=extra, to_requester=True)
     else:
         _queue_request_mail(db, row, "A request was refused", extra=row.decision_note, to_requester=True)
     return row
@@ -1182,6 +1321,19 @@ def choose_inquiry(db: Session, actor: dict, inquiry_id: int) -> Inquiry:
     return row
 
 
+def _named_part(db: Session, equipment_id: int, spare: str, part_id: int | None) -> EquipmentPart | None:
+    if part_id:
+        part = db.get(EquipmentPart, part_id)
+        if part is not None and part.equipment_id == equipment_id:
+            return part
+    return db.scalar(
+        select(EquipmentPart).where(
+            EquipmentPart.equipment_id == equipment_id,
+            func.lower(EquipmentPart.part_name) == spare.lower(),
+        )
+    )
+
+
 def hand_over_inquiry(db: Session, actor: dict, inquiry_id: int) -> Inquiry:
     """Seller marks the part handed over. The same part cannot go to two buyers."""
     require_role(actor)
@@ -1190,37 +1342,38 @@ def hand_over_inquiry(db: Session, actor: dict, inquiry_id: int) -> Inquiry:
     target = db.get(Equipment, row.equipment_id) if row else None
     if row is None or target is None or target.institution_id != actor["institution_id"] or row.status not in ("approved", "chosen"):
         raise RuleError("denied", "This request is not waiting for handover.")
-    if row.equipment_part_id:
+    part = _named_part(db, target.id, row.spare_part_name, row.equipment_part_id)
+    if part is not None:
+        row.equipment_part_id = part.id
         taken = db.scalar(
             select(Inquiry.id).where(
-                Inquiry.equipment_part_id == row.equipment_part_id,
+                Inquiry.equipment_part_id == part.id,
                 Inquiry.id != row.id,
                 Inquiry.status == "handed_over",
             )
         )
         if taken:
             raise RuleError("denied", "That part has already been handed over.")
-        part = db.get(EquipmentPart, row.equipment_part_id)
-        if part is not None:
-            part.offered = False
-            part.offer_kind = ""
+        part.offered = False
+        part.offer_kind = ""
     row.status = "handed_over"
     if row.need_id:
         need = db.get(PartNeed, row.need_id)
         if need is not None and need.status == "open":
             need.status = "fulfilled"
-        others = db.scalars(
-            select(Inquiry).where(
-                Inquiry.equipment_part_id == row.equipment_part_id,
-                Inquiry.id != row.id,
-                Inquiry.removed_at.is_(None),
-                Inquiry.status.in_(("institute", "requested", "approved", "chosen")),
-            )
-        ).all() if row.equipment_part_id else []
-        for other in others:
-            other.status = "closed"
-            other.close_reason = "handed_over"
-            other.decision_note = "Closed: the part was handed over"
+    others = db.scalars(
+        select(Inquiry).where(
+            Inquiry.equipment_id == target.id,
+            Inquiry.id != row.id,
+            Inquiry.removed_at.is_(None),
+            Inquiry.status.in_(("institute", "requested", "approved", "chosen")),
+            func.lower(Inquiry.spare_part_name) == row.spare_part_name.lower(),
+        )
+    ).all()
+    for other in others:
+        other.status = "closed"
+        other.close_reason = "handed_over"
+        other.decision_note = "Closed: the part was handed over"
     audit(
         db,
         actor,
@@ -1233,11 +1386,9 @@ def hand_over_inquiry(db: Session, actor: dict, inquiry_id: int) -> Inquiry:
 
 
 def remind_unconfirmed(db: Session) -> int:
-    from datetime import timedelta
-
     from app.mail import notice_copy, public_link, queue_mail
 
-    cutoff = utcnow() - timedelta(days=3)
+    cutoff = utcnow() - timedelta(days=HANDOVER_REMINDER_DAYS)
     rows = db.scalars(
         select(Inquiry).where(
             Inquiry.status.in_(("approved", "chosen")),
@@ -2128,7 +2279,7 @@ def list_my_needs(db: Session, actor: dict) -> list[dict]:
 
 
 def _match_rank(status: str) -> int:
-    order = {"approved": 0, "chosen": 0, "handed_over": 0, "institute": 1, "requested": 1, "": 2, "refused": 3, "home_refused": 3, "closed": 4}
+    order = {"approved": 0, "chosen": 0, "handed_over": 0, "institute": 1, "requested": 1, "": 2, "refused": 3, "home_refused": 3, "closed": 4, "expired": 4}
     return order.get(status, 5)
 
 
@@ -2144,6 +2295,7 @@ def _match_label(status: str) -> str:
         "refused": "Refused",
         "home_refused": "Refused",
         "closed": "Closed",
+        "expired": "Expired",
     }.get(status, "Request")
 
 
@@ -2152,7 +2304,7 @@ def _request_states(db: Session, institution_id: int) -> dict:
         select(Inquiry).where(
             Inquiry.requesting_institution_id == institution_id,
             Inquiry.removed_at.is_(None),
-        )
+        ).order_by(Inquiry.id)
     ).all()
     found = {}
     for row in rows:
@@ -2191,6 +2343,7 @@ def auto_matches(db: Session, actor: dict, need_id: int = 0) -> list[dict]:
     again on every visit, so a listing approved later shows up without a new ask.
     """
     require_role(actor)
+    sweep_request_clocks(db)
     stmt = select(PartNeed).where(PartNeed.institution_id == actor["institution_id"])
     if need_id:
         stmt = stmt.where(PartNeed.id == need_id, PartNeed.status.in_(("open", "fulfilled")))
@@ -2289,13 +2442,17 @@ def remove_inquiry(db: Session, actor: dict, inquiry_id: int) -> None:
 
 def get_inquiry(db: Session, actor: dict, inquiry_id: int) -> dict:
     require_role(actor)
+    sweep_request_clocks(db)
     row = db.get(Inquiry, inquiry_id)
     if row is None or row.removed_at is not None:
         raise RuleError("missing", "That request is not on your list.")
     view = _inquiry_view(db, actor, row)
+    hidden_from_holder = row.status in ("institute", "home_refused") or (
+        row.status == "expired" and row.close_reason == "unreplied_home"
+    )
     allowed = view["side"] == "outgoing" and row.requesting_institution_id == actor["institution_id"]
     if view["side"] == "incoming":
-        allowed = is_manager(actor["roles"])
+        allowed = is_manager(actor["roles"]) and not hidden_from_holder
     if not allowed or (not is_manager(actor["roles"]) and row.requested_by != actor["user_id"] and view["side"] == "outgoing"):
         raise RuleError("missing", "That request is not on your list.")
     return view
@@ -2322,6 +2479,7 @@ def withdraw_need(db: Session, actor: dict, need_id: int) -> None:
 
 def list_notifications(db: Session, actor: dict) -> dict:
     require_role(actor)
+    sweep_request_clocks(db)
     rows = db.scalars(
         select(Notification).where(Notification.user_id == actor["user_id"]).order_by(Notification.id.desc()).limit(100)
     ).all()
@@ -2389,9 +2547,9 @@ def shared_contact(db: Session, actor: dict) -> dict:
     require_role(actor)
     people_rows = _nodal_contacts(db, actor["institution_id"])
     if people_rows:
-        line = "After another institute accepts, they see these people."
+        line = "After another institute accepts, they see these people. That is contact permission, not a completed transfer."
     else:
-        line = "After a request is accepted, the other institute sees the person who accepted."
+        line = "After a request is accepted, the other institute sees the person who accepted. That is contact permission, not a completed transfer."
     return {"people": people_rows, "line": line, "mail_configured": mail_configured()}
 
 
@@ -2457,6 +2615,7 @@ def admin_summary(db: Session, actor: dict) -> dict:
     """Counts for the institute admin. Serials, phones, and other institutes' notes stay out."""
     require_role(actor)
     _require_manager(actor)
+    sweep_request_clocks(db)
     institute_id = actor["institution_id"]
     listed = (
         Equipment.institution_id == institute_id,

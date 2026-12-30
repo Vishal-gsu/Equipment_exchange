@@ -35,7 +35,7 @@ export default function RequestsPage() {
     <>
       <p className="gate-kicker">Outgoing spares</p>
       <h1>Requests</h1>
-      <p className="gate-lead">{orderCount(rows)}. Open a request to see the part, the bill or asset record, and the contact.</p>
+      <p className="gate-lead">{orderCount(rows)}. Open a request to see the part, the bill or asset record, and the contact. Accepting shares contact. Handover confirms the transfer.</p>
       {error && <p className="gate-error">{error}</p>}
       {rows.length === 0 ? (
         <div className="gate-empty">
