@@ -64,6 +64,9 @@ export default function LoginPage() {
               <p className="gate-kicker">Your account</p>
               <h1 className="gate-title">Sign in</h1>
               <p className="gate-lead">Use the email and password from your RePair account.</p>
+              <p className="gate-quiet">
+                You can register a new account. If someone sent you an invite, open that Register link. It fills the institute, your name, and your ID.
+              </p>
               <ol className="gate-steps">
                 {steps.map(([number, text]) => (
                   <li key={number}><span>{number}</span>{text}</li>
@@ -84,6 +87,7 @@ export default function LoginPage() {
               <button className="gate-solid" type="submit" disabled={pending}>{pending ? "Signing in…" : "Sign in"}</button>
               {channels.forgot && <p className="gate-quiet"><Link href="/forgot">Forgot password</Link></p>}
               <p className="gate-quiet">New here? <Link href="/register">Register</Link></p>
+              <p className="gate-quiet">Have an invite? Open the Register link in that email.</p>
             </form>
             ) : (
             <form className="gate-form" onSubmit={async (event) => {

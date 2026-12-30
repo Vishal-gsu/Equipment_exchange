@@ -29,8 +29,13 @@ def people_withdraw(body: DutyIn, db: Session = Depends(get_db), actor: dict = D
 
 @router.post("/api/people/invites")
 def people_invite(body: InviteIn, db: Session = Depends(get_db), actor: dict = Depends(signed_in)):
-    token = invite_member(db, actor, body.email, body.display_name, body.phone)
-    return {"ok": True, "join_path": f"/join?token={token}"}
+    token, user = invite_member(db, actor, body.email, body.display_name, body.phone)
+    return {
+        "ok": True,
+        "user_id": user.id,
+        "register_path": f"/register?invite={token}",
+        "join_path": f"/register?invite={token}",
+    }
 
 
 @router.post("/api/people/active")

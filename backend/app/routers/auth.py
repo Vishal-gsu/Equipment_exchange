@@ -7,7 +7,10 @@ from app.accounts import (
     authenticate,
     bootstrap_institute,
     check_password_rules,
+    complete_invited_register,
+    invite_prefill,
     normalize_email,
+    refuse_if_institute_open,
     register_institute,
     revoke_token,
     set_password,
@@ -133,13 +136,25 @@ def logout(request: Request, response: Response, db: Session = Depends(get_db)):
     return {"ok": True}
 
 
+@router.get("/api/auth/invite")
+def read_invite(token: str = "", db: Session = Depends(get_db)):
+    return invite_prefill(db, token)
+
+
 @router.post("/api/auth/register")
 def register(body: RegisterIn, request: Request, response: Response, db: Session = Depends(get_db)):
     _limited(request, "register", get_settings().register_limit, 3600)
     require_register(body.authority_declaration, body.terms_accepted)
+    invite_token = (body.invite_token or "").strip()
     if channels()["any"]:
         check_password_rules(body.password)
         email = normalize_email(body.email)
+        if invite_token:
+            prefill = invite_prefill(db, invite_token)
+            if email != prefill["email"]:
+                raise RuleError("invalid", "Use the email address that received the invite.")
+        else:
+            refuse_if_institute_open(db, body.institute_name)
         payload = {
             "institute_name": body.institute_name,
             "email": email,
@@ -152,8 +167,21 @@ def register(body: RegisterIn, request: Request, response: Response, db: Session
             "phone": body.phone,
             "authority_declaration": True,
             "terms_accepted": True,
+            "invite_token": invite_token,
         }
         return _send_enabled(db, purpose="register", email=email, phone=body.phone, payload=payload)
+    if invite_token:
+        user = complete_invited_register(
+            db,
+            token=invite_token,
+            email=body.email,
+            password=body.password,
+            display_name=body.display_name,
+            position=body.position,
+            phone=body.phone,
+        )
+        record_register(db, user.id)
+        return _open_session(response, db, user)
     user = register_institute(
         db,
         institute_name=body.institute_name,
@@ -175,6 +203,21 @@ def register_verify(body: OtpVerifyIn, request: Request, response: Response, db:
     _limited(request, "register", get_settings().register_limit, 3600)
     payload = _require_codes(db, purpose="register", email=body.email, phone=body.phone, codes=body.codes)
     require_register(bool(payload.get("authority_declaration")), bool(payload.get("terms_accepted")))
+    invite_token = str(payload.get("invite_token") or "")
+    if invite_token:
+        user = complete_invited_register(
+            db,
+            token=invite_token,
+            email=str(payload.get("email") or body.email),
+            password=body.password or "unused-password-1",
+            display_name=str(payload.get("display_name") or ""),
+            position=str(payload.get("position") or ""),
+            phone=str(payload.get("phone") or body.phone),
+        )
+        if payload.get("password_hash"):
+            user.password_hash = str(payload["password_hash"])
+        record_register(db, user.id)
+        return _open_session(response, db, user)
     user = bootstrap_institute(
         db,
         institute_name=str(payload.get("institute_name") or ""),

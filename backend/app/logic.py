@@ -183,6 +183,8 @@ def people(db: Session, actor: dict) -> list[dict]:
     for user in users:
         if user.id == actor["user_id"]:
             continue
+        if not user.password_hash:
+            continue
         person = load_actor(db, user.id)
         rows.append(
             {
@@ -211,6 +213,8 @@ def assign_duty(db: Session, actor: dict, user_id: int, role_code: str) -> None:
     person = db.get(User, user_id)
     if person is None or person.institute_id != actor["institution_id"]:
         raise RuleError("other", "That person is not at your institute.")
+    if not person.password_hash:
+        raise RuleError("denied", "That person still needs to finish Register.")
     existing = db.scalar(
         select(Duty).where(
             Duty.user_id == user_id,

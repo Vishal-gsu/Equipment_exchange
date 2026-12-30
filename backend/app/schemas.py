@@ -104,6 +104,7 @@ class RegisterIn(BaseModel):
     phone: str = Field(default="", max_length=40)
     authority_declaration: bool = False
     terms_accepted: bool = False
+    invite_token: str = Field(default="", max_length=200)
 
 
 class OtpStartIn(BaseModel):
