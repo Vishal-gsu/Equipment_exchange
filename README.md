@@ -18,7 +18,7 @@ Open http://127.0.0.1:3000 . The site talks to the API through the Next server, 
 
 Sample people exist only in development. Their password is `Northshore-demo-1`. The top bar can still switch development identities. That header is refused when `APP_ENV=production`.
 
-A person registers at `/register` with an institute name, an email, and a password, then signs in at `/login`. Register opens a new institute. A second person cannot register the same institute name. The institute admin invites them from People, and they join at `/join?token=...`. `HIERARCHY=true` keeps institute admin, nodal officer, and custodian duties. `HIERARCHY=false` lets every signed-in person list a spare and ask for one.
+A person registers at `/register` with an institute name, an email, and a password, then signs in at `/login`. A new institute name opens that institute. A second public registration cannot take an institute name that is already registered unless the invite ID is present. An invite from People is optional help: it emails a Register link with the institute, name, and assigned ID filled, and the person still finishes Register. `HIERARCHY=true` keeps institute admin, nodal officer, and custodian duties. `HIERARCHY=false` lets every signed-in person list a spare and ask for one.
 
 The API is http://127.0.0.1:8010 . Development database: `backend/equip.db`. Copy `backend/.env.example` to `backend/.env` before changing secrets.
 

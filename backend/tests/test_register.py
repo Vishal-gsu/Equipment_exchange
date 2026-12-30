@@ -34,7 +34,7 @@ def test_second_register_cannot_join_an_open_institute(client):
         },
     )
     assert refused.status_code == 400, refused.text
-    assert refused.json()["detail"] == "This institute is already open. The institute admin must invite you."
+    assert refused.json()["detail"] == "This institute name is already registered. Use a different name, or open Register from an invite."
     assert refused.json()["code"] == "institute_open"
     assert client.get("/api/me").json()["actor"] is None
     db = SessionLocal()

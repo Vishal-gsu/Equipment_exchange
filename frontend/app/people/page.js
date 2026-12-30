@@ -8,7 +8,7 @@ export default function PeoplePage() {
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [invite, setInvite] = useState({ display_name: "", email: "", phone: "" });
+  const [invite, setInvite] = useState({ display_name: "", email: "" });
   const [joinPath, setJoinPath] = useState("");
 
   function load() {
@@ -50,9 +50,9 @@ export default function PeoplePage() {
     setJoinPath("");
     try {
       const saved = await api("/api/people/invites", { method: "POST", json: invite });
-      setJoinPath(`${window.location.origin}${appBase()}${saved.join_path}`);
-      setInvite({ display_name: "", email: "", phone: "" });
-      setNotice("Invite created. Copy this link now. It is not shown again.");
+      setJoinPath(`${window.location.origin}${appBase()}${saved.register_path || saved.join_path}`);
+      setInvite({ display_name: "", email: "" });
+      setNotice("Invite created. The email receives the Register link. The invite only creates the ID.");
     } catch (reason) {
       setError(reason.message);
     }
@@ -71,14 +71,14 @@ export default function PeoplePage() {
           : "You can name and remove custodians. Only the institute admin can name a nodal officer."}
       </p>
       <p className="gate-quiet">
-        Colleagues join this institute only by invite. Registering the same institute name is refused. The invite link opens the join page once, for seven days.
+        People can still register. An invite is optional help: it emails a Register link with the institute, the person's name, and the assigned ID already filled.
       </p>
       {notice && <p className="gate-notice">{notice}</p>}
       {error && <p className="gate-error">{error}</p>}
       {data.can_name_nodal ? (
         <section className="gate-section">
           <h2>Invite a colleague</h2>
-          <p className="gate-quiet">This is how a second person joins an institute that is already open. Create the invite, copy the join link, and send it to them. They set a password on that link. You name their duty after they join.</p>
+          <p className="gate-quiet">Enter a name and email. That email receives a Register link. They still fill the remaining fields and the code if asked. You name their duty after they finish Register.</p>
           <form className="gate-form" style={{ marginTop: "0.9rem" }} onSubmit={sendInvite}>
             <div className="gate-fields">
               <div>
@@ -90,19 +90,17 @@ export default function PeoplePage() {
                 <input id="invite-email" type="email" value={invite.email} onChange={(event) => setInvite({ ...invite, email: event.target.value })} required />
               </div>
             </div>
-            <FieldLabel htmlFor="invite-phone">Phone</FieldLabel>
-            <input id="invite-phone" value={invite.phone} onChange={(event) => setInvite({ ...invite, phone: event.target.value })} />
             <button className="gate-solid" type="submit">Create invite</button>
             {joinPath && (
               <>
-                <FieldLabel htmlFor="invite-link">Invite link</FieldLabel>
+                <FieldLabel htmlFor="invite-link">Register link</FieldLabel>
                 <input id="invite-link" readOnly value={joinPath} onFocus={(event) => event.target.select()} />
               </>
             )}
           </form>
         </section>
       ) : (
-        <p className="gate-quiet">Only the institute admin can invite someone. Ask them to open People and send a join link.</p>
+        <p className="gate-quiet">Only the institute admin can send an invite. People can still register without one.</p>
       )}
       <div className="gate-directory-grid">
         {data.people.map((person) => {

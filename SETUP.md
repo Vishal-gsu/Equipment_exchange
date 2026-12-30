@@ -1,6 +1,6 @@
 # Setup
 
-This is version 0.1 of RePair. Two processes run: the API in `backend` and the site in `frontend`. A person registers at `/register` with an institute name, an email, and a password. Register opens a new institute. Someone else from that institute joins only from an invite the institute admin creates on People, at `/join?token=...`. Sign-in is at `/login`.
+This is version 0.1 of RePair. Two processes run: the API in `backend` and the site in `frontend`. A person registers at `/register` with an institute name, an email, and a password. A new institute name opens that institute. An invite from People is optional: it emails a Register link that prefills the institute, name, and assigned ID. The person still finishes Register. Sign-in is at `/login`.
 
 Copy `backend/.env.example` to `backend/.env` on the server. Do not send a filled `.env` with this package. The API reads that file when the process starts.
 
