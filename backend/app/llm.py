@@ -20,7 +20,7 @@ def configured() -> bool:
     return bool(get_settings().llm_api_key)
 
 
-def status(ping: bool) -> dict:
+def status(ping: bool, db=None) -> dict:
     """What the running process will call. The key itself is never returned."""
     from app.prompts import CATALOG_SYSTEM, MATCH_SYSTEM, PING_SYSTEM, PING_USER, PREPARE_SYSTEM
 
@@ -45,8 +45,16 @@ def status(ping: bool) -> dict:
         return result
     try:
         data = complete_json(PING_SYSTEM, PING_USER)
+        if db is not None:
+            from app.llm_log import record_llm_call
+
+            record_llm_call(db, purpose="ping", key="ping", reused=False)
     except Exception:
         logger.exception("model check failed")
+        if db is not None:
+            from app.llm_log import record_llm_call
+
+            record_llm_call(db, purpose="ping", key="ping", reused=False)
         result["called"] = True
         result["detail"] = "The model did not answer. Check the key, LLM_BASE_URL, and LLM_MODEL, then start the API again."
         return result
