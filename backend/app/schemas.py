@@ -15,6 +15,7 @@ class EquipmentIn(BaseModel):
     consolidation_opt_in: bool = False
     catalog_model_id: int | None = None
     parts: list[dict] = []
+    declaration: bool = False
 
 
 class NeedIn(BaseModel):
@@ -34,6 +35,7 @@ class NeedIn(BaseModel):
     parts: list[dict] = []
     note: str
     notify: bool = False
+    declaration: bool = False
 
 
 class CatalogSuggestIn(BaseModel):
@@ -100,6 +102,8 @@ class RegisterIn(BaseModel):
     display_name: str = Field(default="", max_length=160)
     position: str = Field(default="", max_length=120)
     phone: str = Field(default="", max_length=40)
+    authority_declaration: bool = False
+    terms_accepted: bool = False
 
 
 class OtpStartIn(BaseModel):

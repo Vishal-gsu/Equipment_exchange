@@ -3,9 +3,11 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import { DeclarationCheck, PrivacyNotice } from "../../components/DeclarationFields";
 import FieldLabel from "../../components/FieldLabel";
 import { GateFooter, GateFrame, GateHeader } from "../../components/GateChrome";
 import { api, clearDevActor, notifyActor } from "../../lib/api";
+import { REGISTER_AUTHORITY, REGISTER_TERMS } from "../../lib/legalCopy";
 
 export default function RegisterPage() {
   const router = useRouter();
@@ -20,6 +22,8 @@ export default function RegisterPage() {
     phone: "",
     password: "",
     confirm: "",
+    authority_declaration: false,
+    terms_accepted: false,
   });
   const [channels, setChannels] = useState({ email: false, phone: false });
   const [pendingOtp, setPendingOtp] = useState(false);
@@ -42,6 +46,10 @@ export default function RegisterPage() {
       setError("The two passwords do not match.");
       return;
     }
+    if (!form.authority_declaration || !form.terms_accepted) {
+      setError("Tick both required declarations before registering.");
+      return;
+    }
     setPending(true);
     try {
       clearDevActor();
@@ -57,6 +65,8 @@ export default function RegisterPage() {
           email: form.email,
           phone: form.phone,
           password: form.password,
+          authority_declaration: form.authority_declaration,
+          terms_accepted: form.terms_accepted,
         },
       });
       if (saved.pending) {
@@ -137,6 +147,13 @@ export default function RegisterPage() {
                 <p className="gate-quiet">10 to 128 characters, with a letter and a number.</p>
                 <FieldLabel htmlFor="confirm" required>Repeat password</FieldLabel>
                 <input id="confirm" type="password" value={form.confirm} onChange={(event) => set("confirm", event.target.value)} required autoComplete="new-password" />
+                <DeclarationCheck id="authority" checked={form.authority_declaration} onChange={(value) => set("authority_declaration", value)}>
+                  {REGISTER_AUTHORITY}
+                </DeclarationCheck>
+                <DeclarationCheck id="terms" checked={form.terms_accepted} onChange={(value) => set("terms_accepted", value)}>
+                  {REGISTER_TERMS}
+                </DeclarationCheck>
+                <PrivacyNotice />
                 <button className="gate-solid" type="submit" disabled={pending}>{pending ? "Creating…" : "Register"}</button>
                 <p className="gate-quiet">Already registered? <Link href="/login">Sign in</Link></p>
               </form>

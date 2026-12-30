@@ -13,6 +13,7 @@ from app.accounts import (
     set_password,
     start_session,
 )
+from app.declarations import record_register, require_register
 from app.config import get_settings
 from app.db import get_db
 from app.deps import client_ip, current_actor, presented_token
@@ -134,7 +135,8 @@ def logout(request: Request, response: Response, db: Session = Depends(get_db)):
 
 @router.post("/api/auth/register")
 def register(body: RegisterIn, request: Request, response: Response, db: Session = Depends(get_db)):
-    _limited(request, "register", 8, 3600)
+    _limited(request, "register", get_settings().register_limit, 3600)
+    require_register(body.authority_declaration, body.terms_accepted)
     if channels()["any"]:
         check_password_rules(body.password)
         email = normalize_email(body.email)
@@ -148,6 +150,8 @@ def register(body: RegisterIn, request: Request, response: Response, db: Session
             "display_name": body.display_name,
             "position": body.position,
             "phone": body.phone,
+            "authority_declaration": True,
+            "terms_accepted": True,
         }
         return _send_enabled(db, purpose="register", email=email, phone=body.phone, payload=payload)
     user = register_institute(
@@ -162,13 +166,15 @@ def register(body: RegisterIn, request: Request, response: Response, db: Session
         position=body.position,
         phone=body.phone,
     )
+    record_register(db, user.id)
     return _open_session(response, db, user)
 
 
 @router.post("/api/auth/register/verify")
 def register_verify(body: OtpVerifyIn, request: Request, response: Response, db: Session = Depends(get_db)):
-    _limited(request, "register", 8, 3600)
+    _limited(request, "register", get_settings().register_limit, 3600)
     payload = _require_codes(db, purpose="register", email=body.email, phone=body.phone, codes=body.codes)
+    require_register(bool(payload.get("authority_declaration")), bool(payload.get("terms_accepted")))
     user = bootstrap_institute(
         db,
         institute_name=str(payload.get("institute_name") or ""),
@@ -183,6 +189,7 @@ def register_verify(body: OtpVerifyIn, request: Request, response: Response, db:
     )
     if payload.get("password_hash"):
         user.password_hash = str(payload["password_hash"])
+    record_register(db, user.id)
     return _open_session(response, db, user)
 
 

@@ -13,7 +13,7 @@ import {
   IconSell,
   IconUser,
 } from "./BrandSvg";
-import { GateFrame } from "./GateChrome";
+import { GateFooter, GateFrame } from "./GateChrome";
 import ThemeToggle from "./ThemeToggle";
 import { api, setActorId } from "../lib/api";
 
@@ -93,7 +93,17 @@ export default function Shell({ children }) {
     else router.push(path === "/home" ? "/" : "/home");
   }
 
-  if (path === "/" || path === "/login" || path === "/register" || path === "/setup") return children;
+  if (
+    path === "/"
+    || path === "/login"
+    || path === "/register"
+    || path === "/setup"
+    || path === "/faq"
+    || path === "/terms"
+    || path === "/privacy"
+    || path === "/guidelines"
+    || path === "/report"
+  ) return children;
 
   const signedIn = auth === "session";
   const isActive = (prefix) => (path === prefix || path.startsWith(`${prefix}/`) ? " is-active" : "");
@@ -206,6 +216,7 @@ export default function Shell({ children }) {
     <div className="gate">
       <GateFrame header={headerBar}>
         <main className="gate-stage">{children}</main>
+        <GateFooter />
       </GateFrame>
     </div>
   );
